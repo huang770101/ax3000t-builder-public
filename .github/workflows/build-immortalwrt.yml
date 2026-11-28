@@ -83,11 +83,16 @@ jobs:
               echo "!! $p package missing from enabled feeds"; exit 1; }
             echo "  OK $p available"
           done
-          for p in luci-app-passwall luci-theme-argon luci-app-argon-config luci-app-autoreboot luci-app-ttyd; do
+          for p in luci-app-passwall luci-theme-argon luci-app-autoreboot luci-app-ttyd; do
             test -f "package/feeds/luci/$p/Makefile" || test -f "package/feeds/packages/$p/Makefile" || {
               echo "!! $p missing"; exit 1; }
             echo "  OK $p available"
           done
+          # ImmortalWrt master 的 luci-theme-argon 已集成 argon-config（无独立包），
+          # Makefile 用 PKG_PROVIDES:=luci-app-argon-config 声明提供设置页。
+          grep -q 'PKG_PROVIDES:=luci-app-argon-config' package/feeds/luci/luci-theme-argon/Makefile || {
+            echo "!! luci-theme-argon does not provide argon-config"; exit 1; }
+          echo "  OK luci-app-argon-config provided by luci-theme-argon"
           test -f package/feeds/packages/ttyd/Makefile || test -f package/feeds/packages/ttyd/Makefile || true
           echo "  OK ttyd checked"
           # zram-swap / kmod-zram / kmod-tcp-bbr 是内核核心包
@@ -108,7 +113,7 @@ jobs:
           echo "=== required packages (must all be present) ==="
           for p in luci-app-passwall sing-box geoview chinadns-ng \
                    firewall4 kmod-nft-socket kmod-nft-tproxy kmod-nft-nat \
-                   luci-theme-argon luci-app-argon-config kmod-tcp-bbr \
+                   luci-theme-argon kmod-tcp-bbr \
                    luci-app-autoreboot; do
             grep -q "CONFIG_PACKAGE_${p}=y" .config || { echo "!! required package missing: $p"; grep -E "CONFIG_PACKAGE_${p}" .config || true; exit 1; }
             echo "  OK  $p"
@@ -228,10 +233,9 @@ jobs:
           chmod +x files/etc/uci-defaults/99-wifi-setup
 
           # --- Argon 出厂默认内建壁纸（主人 2026-11-28 指定）。
-          # 根因：luci-app-argon-config 包自带 /etc/config/argon，写死 online_wallpaper='bing'，
-          # 主题模板 sysauth.ut 见非 none 就拉在线必应图，内置 bg1.jpg 被盖住。
-          # 这里用 zz- 前缀（字典序在包自带的 luci-argon-config 之后）首启覆盖成 none，
-          # 主题即回落 /www/luci-static/argon/img/bg1.jpg（已随 luci-theme-argon 编入固件）。
+          # ImmortalWrt master 的 luci-theme-argon 已集成 argon-config，默认 online_wallpaper='none'；
+          # 这里仍用 zz- 前缀首启再覆盖一次，兜住旧配置迁移把 bing_background 带回来的情况。
+          # 主题即回落 /www/luci-static/argon/img/bg1.webp（已随 luci-theme-argon 编入固件）。
           cat > files/etc/uci-defaults/zz-argon-wallpaper <<'EOF'
           #!/bin/sh
           uci -q set argon.@global[0].online_wallpaper='none'
@@ -442,7 +446,7 @@ jobs:
           body: |
             固件插件说明：
             - PassWall          （luci-app-passwall）
-            - Argon             （luci-app-argon-config）
+            - Argon             （luci-theme-argon）
             - BBR               （kmod-tcp-bbr）
             - 定时重启          （luci-app-autoreboot）
             - ttyd              （luci-app-ttyd）
