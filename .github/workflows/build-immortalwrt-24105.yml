@@ -394,6 +394,29 @@ jobs:
           echo "=== remaining musl patches ==="
           ls toolchain/musl/patches/ | head -30
 
+      - name: "Fix ttyd dependency (libwebsockets-full ABI provide)"
+        working-directory: openwrt
+        run: |
+          # 24.10.5 的 ttyd(1.7.3) 依赖 libwebsockets-full23（libwebsockets 4.3.3 的 .so.23 自动 ABI 名），
+          # 但 libwebsockets-full 变体 PROVIDES 只有 "libwebsockets libwebsockets-openssl"，
+          # opkg 装 ttyd 时报 pkg_hash_check_unresolved: cannot find dependency libwebsockets-full23，
+          # 导致 package/install Error 255（Run#2 实测）。master 用 5.1.0+apk 无此问题。
+          # 修法：给 full 变体补上 libwebsockets-full23 的 provides（纯声明，不改功能）。
+          python3 - <<'PYEOF'
+          p = 'feeds/packages/libs/libwebsockets/Makefile'
+          s = open(p).read()
+          old = 'PROVIDES:=libwebsockets libwebsockets-openssl'
+          new = 'PROVIDES:=libwebsockets libwebsockets-openssl libwebsockets-full23'
+          if old in s:
+              open(p, 'w').write(s.replace(old, new, 1))
+              print('patched libwebsockets-full PROVIDES += libwebsockets-full23')
+          elif 'libwebsockets-full23' in s:
+              print('already patched, skip')
+          else:
+              raise SystemExit('anchor not found in libwebsockets Makefile - upstream changed')
+          PYEOF
+          grep -n 'PROVIDES' feeds/packages/libs/libwebsockets/Makefile
+
       - name: Compile
         working-directory: openwrt
         run: |
