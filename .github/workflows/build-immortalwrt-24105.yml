@@ -17,7 +17,8 @@ name: Build ImmortalWrt 24.10.5 AX3000T (kernel 6.6 / passwall + Argon + BBR + a
 # 与 master 版差异：Argon 是独立两包（luci-theme-argon + luci-app-argon-config）；
 #   zram 顶层 LZ4 符号在 6.6 不存在，config 已删；软件源校验改 releases/24.10.5。
 # 固定项（LAN / 密码 / WiFi / Argon 壁纸 / zram / Release 模板）与 lede 最终版一致。
-# Release 只发布一个能直接刷机的 sysupgrade.itb（主人 2026-11-29 要求，其余产物不发布）。
+# Release 只发布一个能直接刷机的 squashfs-sysupgrade.bin（主人 2026-11-29 要求，其余产物不发布）。
+# 2026-11-30 纠正：本机是 stock/MTK 原厂 U-Boot，目标改 xiaomi_mi-router-ax3000t（非 ubootmod），产物为 .bin。
 
 on:
   workflow_dispatch:
@@ -28,7 +29,7 @@ permissions:
 env:
   REPO_URL: https://github.com/immortalwrt/immortalwrt
   REPO_BRANCH: v24.10.5
-  DEVICE: xiaomi_mi-router-ax3000t-ubootmod
+  DEVICE: xiaomi_mi-router-ax3000t
 
 jobs:
   build:
@@ -475,13 +476,15 @@ jobs:
             echo "  (feed file not in staging_dir, skip)"
           fi
           # 主人 2026-11-29 要求：只发布一个能直接刷机的固件，其余产物一律不发布。
-          SYSUP=$(find openwrt/bin/targets/mediatek/filogic -maxdepth 1 -name '*squashfs-sysupgrade.itb' -print -quit)
-          test -n "$SYSUP" || { echo "!! no squashfs-sysupgrade.itb found"; exit 1; }
+          # 2026-11-30 纠正：stock 目标（xiaomi_mi-router-ax3000t）产出 squashfs-sysupgrade.bin，
+          # 本机 stock/MTK 原厂 U-Boot 只认 .bin；ubootmod 的 .itb 会报 wrong file（Run#4 实测）。
+          SYSUP=$(find openwrt/bin/targets/mediatek/filogic -maxdepth 1 -name '*squashfs-sysupgrade.bin' -print -quit)
+          test -n "$SYSUP" || { echo "!! no squashfs-sysupgrade.bin found"; exit 1; }
           mkdir -p out
-          cp "$SYSUP" "out/${STAMP}-FINAL-AX3000T-ImmortalWrt-24.10.5-sysupgrade.itb"
+          cp "$SYSUP" "out/${STAMP}-FINAL-AX3000T-ImmortalWrt-24.10.5-sysupgrade.bin"
           ls -lh out/
           test -n "$(find out -maxdepth 1 -type f -print -quit)" || { echo "!! no firmware in out/, abort"; exit 1; }
-          echo "=== ONLY sysupgrade.itb will be published (主人要求精简发布) ==="
+          echo "=== ONLY squashfs-sysupgrade.bin will be published (主人要求精简发布) ==="
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
