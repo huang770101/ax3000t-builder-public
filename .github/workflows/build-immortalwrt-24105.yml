@@ -376,6 +376,24 @@ jobs:
           PYEOF
           grep -n 'Wno-error=incompatible-pointer-types' package/kernel/mac80211/Makefile || true
 
+      - name: "Fix stale musl patch (upstream 1.2.6 already has renameat2)"
+        working-directory: openwrt
+        run: |
+          # 24.10.5 源码树遗留 610-add-renameat2-linux-syscall-wrapper.patch，
+          # 但 musl 1.2.6 上游已内置 renameat2（src/linux/renameat2.c + stdio.h 宏），
+          # 该补丁必然 Hunk FAILED 导致 toolchain/musl 编译失败（Run#1 实测）。
+          # master 分支已删除此补丁；这里同步删掉，不改任何功能。
+          P=toolchain/musl/patches/610-add-renameat2-linux-syscall-wrapper.patch
+          if [ -f "$P" ]; then
+            rm -f "$P"
+            echo "removed stale musl patch: $P (upstream musl 1.2.6 already has renameat2)"
+          else
+            echo "stale patch already absent, nothing to do"
+          fi
+          test ! -f "$P" || { echo "!! failed to remove stale musl patch"; exit 1; }
+          echo "=== remaining musl patches ==="
+          ls toolchain/musl/patches/ | head -30
+
       - name: Compile
         working-directory: openwrt
         run: |
