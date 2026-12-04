@@ -1,0 +1,614 @@
+name: Build LEDE AX3000T (kernel 6.12 / big-partition / passwall + 6插件)
+
+# 基于 build-lean-612pw.yml（已编译成功的 passwall 版 + frpc 版）。
+# 本次按主人 2026-11-27 三修订：
+#   ① oaf/应用过滤 不编进固件（主人明确）。
+#   ② 编进固件 6 件：luci-app-ddnsto(官方linkease feed) / luci-app-ddns+ddns-scripts /
+#      luci-app-upnp(+miniupnpd-nftables) / luci-app-arpbind / luci-app-eqos / luci-app-mwan3+mwan3。
+#   - ttyd / BBR procd init / LAN 31.1 / dllkids 源 —— 全部沿用 build-12。
+# 内核只留 sing-box / geoview / chinadns-ng；feed 加 passwall_packages + passwall_luci。
+# 摘源：video（404 坏源）注释；passwall 两条源 =m 生成注释行，出厂 opkg update 全绿。
+# tag = lean-612pw-build-N。
+
+on:
+  workflow_call:
+    inputs:
+      extra_plugins:
+        description: "临时增补插件（逗号分隔的包名，由面板传入；留空则用套餐原样配置）"
+        type: string
+        required: false
+        default: ""
+  workflow_dispatch:
+    inputs:
+      extra_plugins:
+        description: "临时增补插件（逗号分隔的包名；留空则用套餐原样配置）"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+env:
+  REPO_URL: https://github.com/coolsnowwolf/lede
+  REPO_BRANCH: master
+  DEVICE: xiaomi_mi-router-ax3000t
+  KERNEL_VER: "6.12"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/.ghcup /opt/hostedtoolcache/go \
+            /usr/local/go /usr/local/share/powershell
+          sudo docker image prune -af >/dev/null 2>&1 || true
+          df -h /
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get -y install build-essential clang flex bison g++ gawk gcc gettext git \
+            libncurses-dev libssl-dev libelf-dev make python3 python-is-python3 rsync unzip \
+            zlib1g-dev file swig wget curl zstd
+
+      - name: Clone source (lede master, rolling - no commit pin)
+        run: |
+          git clone --depth 1 -b $REPO_BRANCH $REPO_URL openwrt
+          cd openwrt
+          echo "=== source identity ==="
+          git log -1 --format="commit: %h %ad %s" --date=short
+
+      - name: "Pin kernel ${KERNEL_VER}"
+        working-directory: openwrt
+        run: |
+          python3 - <<'PYEOF'
+          import os
+          ver = os.environ['KERNEL_VER']
+          p = 'target/linux/mediatek/Makefile'
+          s = open(p).read()
+          old = 'KERNEL_PATCHVER:=6.18'
+          new = 'KERNEL_PATCHVER:=' + ver
+          assert old in s, '!! KERNEL_PATCHVER:=6.18 not found - upstream Makefile changed, patch needs review'
+          open(p, 'w').write(s.replace(old, new, 1))
+          print('pinned mediatek KERNEL_PATCHVER 6.18 ->', ver)
+          PYEOF
+          grep -n 'KERNEL_PATCHVER\|KERNEL_TESTING_PATCHVER' target/linux/mediatek/Makefile
+          test -d target/linux/mediatek/patches-6.12 && echo "  OK patches-6.12"
+          test -d target/linux/mediatek/files-6.12 && echo "  OK files-6.12"
+
+      - name: "PATCH 1/2 - kernel mtk_bmt.c: support bmt-mtd-overridden-oobsize"
+        working-directory: openwrt
+        run: |
+          python3 - <<'PYEOF'
+          p = 'target/linux/generic/files/drivers/mtd/nand/mtk_bmt.c'
+          s = open(p).read()
+          anchor1 = 'int mtk_bmt_attach(struct mtd_info *mtd)\n{\n\tstruct device_node *np;\n\tint ret = 0;\n'
+          repl1   = 'int mtk_bmt_attach(struct mtd_info *mtd)\n{\n\tstruct device_node *np;\n\tint ret = 0;\n\tu32 overridden_oobsize = 0;\n'
+          assert s.count(anchor1) == 1, '!! anchor1 count != 1 (%d)' % s.count(anchor1)
+          s = s.replace(anchor1, repl1, 1)
+          anchor2 = '\tbmtd.mtd = mtd;\n\tmtk_bmt_replace_ops(mtd);\n\n\tbmtd.blk_size = mtd->erasesize;'
+          repl2 = ('\tbmtd.mtd = mtd;\n\tmtk_bmt_replace_ops(mtd);\n\n'
+                   '\tif (!of_property_read_u32(np, "mediatek,bmt-mtd-overridden-oobsize",\n'
+                   '\t\t\t\t\t  &overridden_oobsize))\n'
+                   '\t\tif (overridden_oobsize < bmtd.mtd->oobsize) {\n'
+                   '\t\t\tbmtd.mtd->oobsize = overridden_oobsize;\n'
+                   '\t\t\tpr_info("NMBM: mtd OOB size has been overridden to %luB\\n",\n'
+                   '\t\t\t\t(long unsigned int)bmtd.mtd->oobsize);\n'
+                   '\t\t}\n\n'
+                   '\tbmtd.blk_size = mtd->erasesize;')
+          assert s.count(anchor2) == 1, '!! anchor2 count != 1 (%d)' % s.count(anchor2)
+          s = s.replace(anchor2, repl2, 1)
+          open(p, 'w').write(s)
+          print('PATCH1 applied')
+          PYEOF
+          grep -n 'overridden_oobsize\|bmt-mtd-overridden-oobsize' target/linux/generic/files/drivers/mtd/nand/mtk_bmt.c
+
+      - name: "PATCH 2/2 - DTS: add mediatek,bmt-mtd-overridden-oobsize = <64>"
+        working-directory: openwrt
+        run: |
+          python3 - <<'PYEOF'
+          p = 'target/linux/mediatek/dts/mt7981b-xiaomi_mi-router.dtsi'
+          s = open(p).read()
+          anchor = '\t\tmediatek,nmbm;\n\t\tmediatek,bmt-max-ratio = <1>;\n\t\tmediatek,bmt-max-reserved-blocks = <64>;\n'
+          repl   = anchor + '\t\tmediatek,bmt-mtd-overridden-oobsize = <64>;\n'
+          assert s.count(anchor) == 1, '!! DTS anchor count != 1 (%d)' % s.count(anchor)
+          assert 'bmt-mtd-overridden-oobsize' not in s, '!! already patched'
+          open(p, 'w').write(s.replace(anchor, repl, 1))
+          print('PATCH2 applied')
+          PYEOF
+          grep -n -A4 'mediatek,nmbm' target/linux/mediatek/dts/mt7981b-xiaomi_mi-router.dtsi
+
+      - name: "Assert both NMBM fixes present before make"
+        working-directory: openwrt
+        run: |
+          grep -q 'bmt-mtd-overridden-oobsize' target/linux/generic/files/drivers/mtd/nand/mtk_bmt.c || { echo "!! PATCH1 missing"; exit 1; }
+          grep -q 'mediatek,bmt-mtd-overridden-oobsize = <64>' target/linux/mediatek/dts/mt7981b-xiaomi_mi-router.dtsi || { echo "!! PATCH2 missing"; exit 1; }
+          echo "OK both NMBM fixes present"
+
+      - name: "Init feeds (add passwall x2 + ddnsto official, DROP helloworld+video)"
+        working-directory: openwrt
+        run: |
+          # passwall official feeds (author README: main + core packages)
+          sed -i '1i src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git;main' feeds.conf.default
+          sed -i '2i src-git passwall_luci https://github.com/Openwrt-Passwall/openwrt-passwall.git;main' feeds.conf.default
+          # ddnsto 完整官方 feed（linkease 出品，含 ddnsto 二进制 + luci-app-ddnsto 界面）
+          sed -i '3i src-git ddnsto_feed https://github.com/linkease/ddnsto-openwrt.git;main' feeds.conf.default
+          # helloworld DROPPED entirely: ssr-plus choice-block force-selects xray-core (主人明确不要).
+          # video feed = the 7th software source (openwrt_video) that 404s on update -> drop.
+          # NOTE: passwall feeds stay ACTIVE here (needed to compile the packages); their opkg
+          # *runtime* sources are suppressed later via CONFIG_FEED_*=m (see strict gate step).
+          sed -i '/src-git helloworld/s/^/#/' feeds.conf.default
+          sed -i '/src-git video/s/^/#/' feeds.conf.default
+          echo "=== active feeds ==="
+          grep '^src-git' feeds.conf.default
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+          # luci-app-eqos (coolsnowwolf/luci 25.12) depends on two Qualcomm-only
+          # kmods (kmod-qca-nss-drv-qdisc / kmod-qca-nss-drv-igs) that don't exist
+          # for mediatek/MT7981 -> make defconfig silently DROPS the =y selection.
+          # Patch LUCI_DEPENDS down to generic tc stack; eqos works fine on MT7981.
+          python3 - <<'PYEOF'
+          p = 'feeds/luci/applications/luci-app-eqos/Makefile'
+          s = open(p).read()
+          old = 'LUCI_DEPENDS:=+tc +kmod-sched-core +kmod-ifb +kmod-qca-nss-drv-qdisc +kmod-qca-nss-drv-igs'
+          new = 'LUCI_DEPENDS:=+tc +kmod-sched-core +kmod-ifb'
+          if old in s:
+              s = s.replace(old, new, 1)
+              open(p, 'w').write(s)
+              print('patched eqos deps (dropped QCA NSS kmods)')
+          elif new in s:
+              print('eqos deps already patched')
+          else:
+              raise SystemExit('!! eqos Makefile pattern not found - upstream moved')
+          PYEOF
+          grep -n 'LUCI_DEPENDS' feeds/luci/applications/luci-app-eqos/Makefile
+
+          # ddnsto feed (linkease/ddnsto-openwrt) pins 0.3.0 from firmware.koolshare.cn
+          # which is DEAD (connection reset / html error page) -> make fails at download.
+          # Replace with linkease/nas-packages ddnsto 4.2.9 (pinned commit 2d36b43d5ea6,
+          # active URL fw0.koolcenter.com) + our release asset as extra fallback mirror.
+          NAS_DDNSTO="https://raw.githubusercontent.com/linkease/nas-packages/2d36b43d5ea6/network/services/ddnsto"
+          mkdir -p feeds/ddnsto_feed/ddnsto/files
+          curl -fsSL --retry 3 --connect-timeout 20 "$NAS_DDNSTO/Makefile" -o feeds/ddnsto_feed/ddnsto/Makefile
+          curl -fsSL --retry 3 --connect-timeout 20 "$NAS_DDNSTO/files/ddnsto.config" -o feeds/ddnsto_feed/ddnsto/files/ddnsto.config
+          curl -fsSL --retry 3 --connect-timeout 20 "$NAS_DDNSTO/files/ddnsto.init" -o feeds/ddnsto_feed/ddnsto/files/ddnsto.init
+          curl -fsSL --retry 3 --connect-timeout 20 "$NAS_DDNSTO/files/ddnsto.uci-default" -o feeds/ddnsto_feed/ddnsto/files/ddnsto.uci-default
+          # add our GitHub release mirror as fallback download source (koolcenter CDN may be flaky from runners)
+          sed -i 's|PKG_SOURCE_URL:=https://fw0.koolcenter.com/binary/ddnsto/linux-binary/|PKG_SOURCE_URL:=https://fw0.koolcenter.com/binary/ddnsto/linux-binary/ https://github.com/huang770101/ax3000t-builder-public/releases/download/ddnsto-dl|' feeds/ddnsto_feed/ddnsto/Makefile
+          sha256sum -c - <<'DDNSTO_SHA'
+          72c5ef96d6e035a2cea57a29b50eea4026b43ff6be242054cdae0753b53f8f4a  feeds/ddnsto_feed/ddnsto/Makefile
+          521664440d383bfba7a222d8ee31439788d0b7deb704db415e611e233d9d33c4  feeds/ddnsto_feed/ddnsto/files/ddnsto.config
+          173aeb613ed5ed4cd8720d8cf73b7cff33ee966b41c5325cba99a28ef7b87dbe  feeds/ddnsto_feed/ddnsto/files/ddnsto.init
+          4617da2d194cf4d82d951e9215107acfcb38e6899424ab96d3ec44ff36c4bcbd  feeds/ddnsto_feed/ddnsto/files/ddnsto.uci-default
+          DDNSTO_SHA
+          grep -E 'PKG_SOURCE_URL|PKG_HASH' feeds/ddnsto_feed/ddnsto/Makefile
+
+          # passwall marks many proxy cores "default y if aarch64"
+          # (Xray / SSR / SimpleObfs / V2rayPlugin / Haproxy / SmartDNS...).
+          # make defconfig turns them on even with "is not set" in the seed config.
+          # Force ALL passwall optional cores to default n; we opt in ONLY
+          # SingBox + Geoview + Nftables proxy explicitly in the config.
+          PW_MK="feeds/passwall_luci/luci-app-passwall/Makefile"
+          test -f "$PW_MK" || { echo "!! passwall Makefile missing at $PW_MK"; find feeds -path '*luci-app-passwall/Makefile' 2>/dev/null; exit 1; }
+          sed -i -E 's/^([[:space:]]*)default y([[:space:]]+if .*)?$/\1default n/' "$PW_MK"
+          echo "=== passwall optional core defaults (all should be default n) ==="
+          grep -nE '^[[:space:]]*(config PACKAGE_|default [yn])' "$PW_MK" | head -60
+
+          # sanity: needed packages must be available from the kept feeds
+          for p in chinadns-ng geoview sing-box; do
+            test -f "package/feeds/packages/$p/Makefile" || test -f "package/feeds/passwall_packages/$p/Makefile" || {
+              echo "!! $p package missing from enabled feeds"; exit 1; }
+            echo "  OK $p available"
+          done
+          # ttyd comes from luci feed; the ttyd binary from packages feed
+          test -f package/feeds/luci/luci-app-ttyd/Makefile || { echo "!! luci-app-ttyd Makefile missing"; find feeds -path '*luci-app-ttyd/Makefile' 2>/dev/null; exit 1; }
+          echo "  OK luci-app-ttyd available"
+          test -f package/feeds/packages/ttyd/Makefile || { echo "!! ttyd binary Makefile missing"; find feeds -path '*/ttyd/Makefile' 2>/dev/null; exit 1; }
+          echo "  OK ttyd binary available"
+
+          # --- 三修订 6 件套可用性检查 ---
+          test -f package/feeds/ddnsto_feed/luci-app-ddnsto/Makefile || { echo "!! luci-app-ddnsto missing"; find feeds -path '*luci-app-ddnsto/Makefile' 2>/dev/null; exit 1; }
+          test -f package/feeds/ddnsto_feed/ddnsto/Makefile || { echo "!! ddnsto binary missing"; exit 1; }
+          echo "  OK ddnsto (linkease official) available"
+          for p in luci-app-ddns ddns-scripts luci-app-upnp miniupnpd-nftables luci-app-arpbind luci-app-mwan3 mwan3; do
+            test -f "package/feeds/luci/$p/Makefile" || test -f "package/feeds/packages/$p/Makefile" || {
+              echo "!! $p missing from luci/packages feeds"; exit 1; }
+            echo "  OK $p available"
+          done
+          test -f package/lean/luci-app-eqos/Makefile || test -f package/feeds/luci/luci-app-eqos/Makefile || { echo "!! luci-app-eqos missing"; find . -path '*luci-app-eqos/Makefile' -not -path './tmp/*' 2>/dev/null; exit 1; }
+          echo "  OK luci-app-eqos available"
+
+      - name: "Load config (passwall + ttyd) + strict gate"
+        working-directory: openwrt
+        run: |
+          cp ../config/ax3000t-lean-612pw.config .config
+          make defconfig
+          grep -q "DEVICE_${DEVICE}=y" .config || { echo "!! device not selected"; exit 1; }
+
+          # --- Force passwall opkg runtime feeds to commented form (=m) AFTER defconfig.
+          # Some OpenWrt versions normalize CONFIG_FEED_* in defconfig; re-assert here.
+          # =m makes FeedSourcesAppendOPKG emit "# src/gz ..." (commented, no 404 on update).
+          # Does NOT affect compilation (packages are compiled in via CONFIG_PACKAGE_*=y).
+          python3 - <<'PYEOF'
+          p = '.config'
+          lines = open(p).read().splitlines()
+          for feed in ('passwall_packages', 'passwall_luci'):
+              key = 'CONFIG_FEED_' + feed + '='
+              found = False
+              for i, ln in enumerate(lines):
+                  if ln.startswith(key) or ln == '# ' + key.rstrip('=') + ' is not set':
+                      lines[i] = key + 'm'
+                      found = True
+              if not found:
+                  lines.append(key + 'm')
+              print('force', key + 'm', 'was_found=' + str(found))
+          open(p, 'w').write('\n'.join(lines) + '\n')
+          PYEOF
+          for feed in passwall_packages passwall_luci; do
+            grep -q "^CONFIG_FEED_${feed}=m$" .config || { echo "!! CONFIG_FEED_${feed}=m not set"; exit 1; }
+            echo "  OK  runtime source ${feed} -> commented (=m)"
+          done
+
+          echo "=== required packages (must all be present) ==="
+          for p in luci-app-passwall sing-box geoview chinadns-ng \
+                   firewall4 kmod-nft-socket kmod-nft-tproxy kmod-nft-nat \
+                   luci-theme-argon luci-app-argon-config kmod-tcp-bbr \
+                   luci-app-autoreboot luci-app-ttyd ttyd \
+                   luci-app-ddnsto ddnsto luci-app-ddns ddns-scripts ddns-scripts-services \
+                   luci-app-upnp miniupnpd-nftables luci-app-arpbind \
+                   luci-app-eqos luci-app-mwan3 mwan3; do
+            grep -q "CONFIG_PACKAGE_${p}=y" .config || { echo "!! required package missing: $p"; grep -E "CONFIG_PACKAGE_${p}" .config || true; exit 1; }
+            echo "  OK  $p"
+          done
+          # miniupnpd 的 iptables 变体绝不允许进固件（拉旧 iptables 栈，跟 fw4 打架）
+          grep -q '^CONFIG_PACKAGE_miniupnpd-iptables=y$' .config && { echo "!! miniupnpd-iptables sneaked in (want nftables variant)"; exit 1; }
+          echo "  OK  miniupnpd nftables variant only"
+          # frpc 彻底不编（2026-11-27 主人拍板：第三方源项目终止）
+          grep -qE '^CONFIG_PACKAGE_(frpc|luci-app-frpc)=y' .config && { echo "!! frpc sneaked in"; exit 1; }
+          echo "  OK  frpc absent"
+
+          echo "=== passwall core selection (must be exactly sing-box + geoview) ==="
+          grep -q '^CONFIG_PACKAGE_luci-app-passwall_INCLUDE_SingBox=y$' .config || { echo "!! SingBox switch missing"; exit 1; }
+          grep -q '^CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Geoview=y$' .config || { echo "!! Geoview switch missing"; exit 1; }
+          grep -q '^CONFIG_PACKAGE_luci-app-passwall_Nftables_Transparent_Proxy=y$' .config || { echo "!! nftables proxy switch missing"; exit 1; }
+          echo "  OK  sing-box + geoview + nftables proxy"
+
+          echo "=== unwanted packages (must all be absent) ==="
+          echo "--- diagnostic: all proxy-core related lines in .config ---"
+          grep -iE 'xray|shadowsock|hysteria|naiveproxy|smartdns|haproxy|simple-obfs|v2ray|turboacc|homeproxy|mosdns|frp|vlmcsd' .config || true
+          # 2026-11-27 三修订: deny-list 追加 oaf/openclash/mihomo/clash/vssr 等
+          # 第三方插件（=m 只进软件源，绝不装固件）。frpc 允许 =m。
+          if grep -qE '^CONFIG_PACKAGE_(luci-app-homeproxy|luci-app-passwall2|luci-app-filetransfer|mosdns|luci-app-mosdns|luci-i18n-mosdns-zh-cn|frpc|luci-app-frpc|luci-i18n-frpc-zh-cn|frps|luci-app-frps|luci-app-vlmcsd|vlmcsd|luci-app-turboacc|xray-core|xray-plugin|v2ray-plugin|ipv6helper|firewall|smartdns|shadowsocks-rust-sslocal|shadowsocksr-libev-ssr-local|naiveproxy|hysteria|haproxy|simple-obfs-client|shadow-tls|luci-app-oaf|kmod-oaf|appfilter|luci-app-openclash|luci-app-mihomo|luci-app-clash|luci-app-vssr|luci-app-ssr-plus|luci-app-alist|luci-app-adguardhome|luci-app-serverchan|luci-app-ddns-go|luci-app-istore|luci-app-easytier|luci-app-dae|luci-app-daed)=y' .config; then
+            echo "!! an unwanted package sneaked in:"
+            grep -E '^CONFIG_PACKAGE_(luci-app-homeproxy|luci-app-passwall2|luci-app-filetransfer|mosdns|luci-app-mosdns|luci-i18n-mosdns-zh-cn|frpc|luci-app-frpc|luci-i18n-frpc-zh-cn|frps|luci-app-frps|luci-app-vlmcsd|vlmcsd|luci-app-turboacc|xray-core|xray-plugin|v2ray-plugin|ipv6helper|firewall|smartdns|shadowsocks-rust-sslocal|shadowsocksr-libev-ssr-local|naiveproxy|hysteria|haproxy|simple-obfs-client|shadow-tls|luci-app-oaf|kmod-oaf|appfilter|luci-app-openclash|luci-app-mihomo|luci-app-clash|luci-app-vssr|luci-app-ssr-plus|luci-app-alist|luci-app-adguardhome|luci-app-serverchan|luci-app-ddns-go|luci-app-istore|luci-app-easytier|luci-app-dae|luci-app-daed)=y' .config
+            exit 1
+          fi
+          if grep -qE '^CONFIG_PACKAGE_luci-app-passwall_(Iptables_Transparent_Proxy|INCLUDE_(SmartDNS|Haproxy|Hysteria|NaiveProxy|Shadowsocks_Rust_Client|Shadowsocks_Rust_Server|ShadowsocksR_Libev_Client|ShadowsocksR_Libev_Server|Shadow_TLS|Simple_Obfs|V2ray_Geodata|V2ray_Plugin|Xray|Xray_Plugin))=y' .config; then
+            echo "!! an unwanted passwall core switch is on:"
+            grep -E '^CONFIG_PACKAGE_luci-app-passwall_(Iptables_Transparent_Proxy|INCLUDE_(SmartDNS|Haproxy|Hysteria|NaiveProxy|Shadowsocks_Rust_Client|Shadowsocks_Rust_Server|ShadowsocksR_Libev_Client|ShadowsocksR_Libev_Server|Shadow_TLS|Simple_Obfs|V2ray_Geodata|V2ray_Plugin|Xray|Xray_Plugin))=y' .config
+            exit 1
+          fi
+          echo "  OK  no unwanted plugins or cores"
+
+          echo "=== FULL selected package list ==="
+          grep -E '^CONFIG_PACKAGE_.*=y$' .config | sed 's/^CONFIG_PACKAGE_//; s/=y$//' | sort
+          echo "=== total selected packages ==="
+          grep -cE '^CONFIG_PACKAGE_.*=y$' .config
+
+      - name: "Inject BBR boot enable (procd init START=98, modprobe first)"
+        working-directory: openwrt
+        run: |
+          # ROOT CAUSE of "BBR never active at boot" in all prior builds:
+          #   The old uci-defaults script runs ONCE on first boot, and does NOT
+          #   modprobe tcp_bbr first. Writing sysctl net.ipv4.tcp_congestion_control=bbr
+          #   before the bbr algorithm is registered in the kernel silently fails
+          #   -> falls back to cubic. sysctl.conf is also read too early (START=11).
+          # FIX (identical to the manual fix verified on the running router 2026-11-26):
+          #   ship a procd init script with START=98 (runs late, after kmods load),
+          #   which modprobe's tcp_bbr THEN sets fq + bbr. Enabled at build time so
+          #   /etc/rc.d/S98bbr-enable exists -> runs on EVERY boot, no manual patch.
+          mkdir -p files/etc/init.d
+          cat > files/etc/init.d/bbr-enable <<'EOF'
+          #!/bin/sh /etc/rc.common
+          # Enable BBR at boot, after kmod-tcp-bbr is loadable. START=98 is late
+          # enough (sysctl.conf default START=11 is too early -> cubic fallback).
+          START=98
+
+          start() {
+              modprobe tcp_bbr 2>/dev/null
+              sysctl -w net.core.default_qdisc=fq >/dev/null 2>&1
+              sysctl -w net.ipv4.tcp_congestion_control=bbr >/dev/null 2>&1
+              logger -t bbr-enable "applied: $(cat /proc/sys/net/ipv4/tcp_congestion_control 2>/dev/null)"
+          }
+          EOF
+          chmod +x files/etc/init.d/bbr-enable
+          # Belt-and-suspenders enable:
+          #  1) pre-create S98 symlink now (in case files/ copy preserves symlinks).
+          #  2) uci-defaults calls `/etc/init.d/bbr-enable enable` on first boot to
+          #     recreate it if the symlink did not survive the rootfs copy.
+          # Once S98bbr-enable exists it runs on EVERY boot via procd.
+          mkdir -p files/etc/rc.d files/etc/uci-defaults
+          ln -sf ../init.d/bbr-enable files/etc/rc.d/S98bbr-enable
+          cat > files/etc/uci-defaults/99-enable-bbr <<'EOF'
+          #!/bin/sh
+          # Only registers the init script (does NOT set sysctl here - too early).
+          # The actual modprobe+sysctl happens in S98bbr-enable on every boot.
+          /etc/init.d/bbr-enable enable >/dev/null 2>&1
+          exit 0
+          EOF
+          chmod +x files/etc/uci-defaults/99-enable-bbr
+
+          # --- Default LAN IP 192.168.31.1 (主人 2026-11-27 要求编译内置).
+          # Avoids conflict with the modem's management subnet on the
+          # 192.168.1.x default; runs once on first boot via uci-defaults.
+          cat > files/etc/uci-defaults/99-lan-ip <<'EOF'
+          #!/bin/sh
+          uci -q set network.lan.ipaddr='192.168.31.1'
+          uci -q commit network
+          exit 0
+          EOF
+          chmod +x files/etc/uci-defaults/99-lan-ip
+
+          # --- Baked-in custom opkg feed: dllkids (kiddin9, 主人 2026-11-27 要求).
+          # Appended to /etc/opkg/customfeeds.conf on first boot (append, not
+          # overwrite, so upstream default content stays intact). Arch matches
+          # this device (aarch64_cortex-a53).
+          cat > files/etc/uci-defaults/99-custom-feeds <<'EOF'
+          #!/bin/sh
+          grep -q 'dl.openwrt.ai/packages-25.12' /etc/opkg/customfeeds.conf 2>/dev/null || \
+            echo 'src/gz dllkids https://dl.openwrt.ai/packages-25.12/aarch64_cortex-a53/kiddin9/' >> /etc/opkg/customfeeds.conf
+          exit 0
+          EOF
+          chmod +x files/etc/uci-defaults/99-custom-feeds
+
+          echo "=== bbr-enable init script ==="
+          cat files/etc/init.d/bbr-enable
+          echo "=== rc.d symlink ==="
+          ls -l files/etc/rc.d/S98bbr-enable
+          echo "=== uci-defaults fallback ==="
+          cat files/etc/uci-defaults/99-enable-bbr
+          echo "=== lan-ip uci-defaults ==="
+          cat files/etc/uci-defaults/99-lan-ip
+          echo "=== custom-feeds uci-defaults ==="
+          cat files/etc/uci-defaults/99-custom-feeds
+
+
+      - name: "PANEL GATE: extra plugins (whitelist + availability + no-danger)"
+        if: inputs.extra_plugins != ''
+        working-directory: openwrt
+        env:
+          EXTRA_PLUGINS: ${{ inputs.extra_plugins }}
+        run: |
+          python3 - <<'PYEOF'
+          import os, re, subprocess, sys
+          raw = os.environ.get('EXTRA_PLUGINS', '').strip()
+          pkgs = [p.strip() for p in raw.split(',') if p.strip()]
+          if not pkgs:
+              print('no extra plugins requested')
+              sys.exit(0)
+
+          # 1) 白名单：候选清单里才允许（A 方案：下拉勾选，杜绝拼错名/注入）
+          ALLOW = set((
+              "luci-app-ttyd ttyd luci-app-autoreboot kmod-tcp-bbr luci-theme-argon luci-app-argon-config "
+              "zram-swap kmod-zram luci-app-ddnsto ddnsto luci-app-ddns ddns-scripts ddns-scripts-services "
+              "ddns-scripts_aliyun ddns-scripts_dnspod luci-app-upnp miniupnpd-nftables luci-app-arpbind "
+              "luci-app-eqos luci-app-mwan3 mwan3 curl htop nano iperf3 tcpdump luci-app-banip banip"
+          ).split())
+          # 2) 危险依赖：出现即拒（反拉 xray/抢透明代理/内核模块冲突）
+          DANGER = re.compile(r'(xray|openclash|mihomo|clash|vssr|ssr-plus|passwall2|homeproxy|'
+                              r'turboacc|oaf|mosdns|smartdns|haproxy|hysteria|naiveproxy|'
+                              r'shadowsock|v2ray|simple-obfs|shadow-tls|dae|easytier|istore)', re.I)
+
+          for p in pkgs:
+              if p not in ALLOW:
+                  sys.exit('!! PANEL GATE: plugin not in candidate whitelist: ' + p)
+              if DANGER.search(p):
+                  sys.exit('!! PANEL GATE: dangerous/conflicting plugin rejected: ' + p)
+
+          # 3) 可用性：源码 feeds 里必须有 Makefile，否则 defconfig 会静默丢弃
+          missing = []
+          for p in pkgs:
+              r = subprocess.run(['bash', '-c',
+                  'find package/feeds package/lean -maxdepth 3 -path "*/%s/Makefile" -print -quit 2>/dev/null' % p],
+                  capture_output=True, text=True)
+              if not r.stdout.strip():
+                  missing.append(p)
+          if missing:
+              sys.exit('!! PANEL GATE: plugin Makefile not found in feeds (won\'t compile): ' + ', '.join(missing))
+
+          # 4) 注入：追加 =y 到 .config，重新 defconfig
+          with open('.config', 'a') as f:
+              f.write('\n# === PANEL extra plugins ===\n')
+              for p in pkgs:
+                  f.write('CONFIG_PACKAGE_%s=y\n' % p)
+          print('PANEL GATE: requested extra plugins =', ', '.join(pkgs))
+          r = subprocess.run(['make', 'defconfig'], capture_output=True, text=True)
+          if r.returncode != 0:
+              sys.exit('!! PANEL GATE: make defconfig failed after injection:\n' + r.stderr[-2000:])
+
+          # 5) 二次核对：请求的包必须真的变成 =y（依赖/符号不匹配会被 defconfig 丢）
+          cfg = open('.config').read()
+          dropped = [p for p in pkgs if ('CONFIG_PACKAGE_%s=y' % p) not in cfg]
+          if dropped:
+              sys.exit('!! PANEL GATE: defconfig dropped these plugins (dependency/symbol mismatch): ' + ', '.join(dropped))
+
+          # 6) 反拉核对：危险包不许因为依赖被拽进来
+          on = [m.group(1) for m in re.finditer(r'^CONFIG_PACKAGE_([^=]+)=y$', cfg, re.M)]
+          pulled = [x for x in on if DANGER.search(x)]
+          if pulled:
+              sys.exit('!! PANEL GATE: dangerous plugins pulled in as dependencies: ' + ', '.join(pulled[:20]))
+
+          print('PANEL GATE PASS: all extra plugins selected and no dangerous deps')
+          print('  extra plugin count:', len(pkgs))
+          PYEOF
+
+      - name: Restore downloads cache
+        uses: actions/cache/restore@v4
+        with:
+          path: openwrt/dl
+          key: lean612pw-dl-${{ github.run_id }}
+          restore-keys: |
+            lean612pw-dl-
+            lean612full-dl-
+            lean612nmbm-dl-
+            lean612-dl-
+            lean-dl-
+
+      - name: Download sources
+        working-directory: openwrt
+        run: |
+          make download -j16
+          find dl -size -1kc -delete || true
+          make download -j16
+
+      - name: Save downloads cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: openwrt/dl
+          key: lean612pw-dl-${{ github.run_id }}
+
+      - name: Restore toolchain cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            openwrt/staging_dir
+            openwrt/toolchain
+          key: lean612pw-toolchain-${{ github.run_id }}
+          restore-keys: |
+            lean612pw-toolchain-
+            lean612full-toolchain-
+            lean612nmbm-toolchain-
+            lean612-toolchain-
+
+      - name: "Fix mac80211 Werror"
+        working-directory: openwrt
+        run: |
+          python3 - <<'PYEOF'
+          p = 'package/kernel/mac80211/Makefile'
+          s = open(p).read()
+          old = 'EXTRA_CFLAGS="-I$(PKG_BUILD_DIR)/include $(IREMAP_CFLAGS) $(C_DEFINES)"'
+          new = 'EXTRA_CFLAGS="-I$(PKG_BUILD_DIR)/include $(IREMAP_CFLAGS) $(C_DEFINES) -Wno-error=incompatible-pointer-types"'
+          assert old in s, '!! EXTRA_CFLAGS pattern not found - upstream changed'
+          open(p, 'w').write(s.replace(old, new, 1))
+          print('patched mac80211 Makefile')
+          PYEOF
+          grep -n 'Wno-error=incompatible-pointer-types' package/kernel/mac80211/Makefile
+
+      - name: "Fix mac80211 backports for kernel 6.12 (sk_requests_wifi_status redefinition)"
+        working-directory: openwrt
+        run: |
+          # 不再写独立 patch 文件：编译失败后 make 重试会对同一份源码二次应用补丁，
+          # Hunk 找不到原文的 <6,16,0>，报 "Hunk #1 FAILED at 23" 直接挂掉。
+          # 改为在 Build/Prepare 末尾注入 sed：每次重新解压后都执行，且重复执行无副作用。
+          python3 - <<'PYEOF'
+          p = 'package/kernel/mac80211/Makefile'
+          s = open(p).read()
+          anchor = "\techo 'compat-wireless-$(PKG_VERSION)-$(PKG_RELEASE)-$(REVISION)' > $(PKG_BUILD_DIR)/compat_version"
+          assert s.count(anchor) == 1, '!! Build/Prepare anchor count=%d - upstream changed' % s.count(anchor)
+          sedline = ("\tsed -i 's/LINUX_VERSION_IS_LESS(6,16,0)/LINUX_VERSION_IS_LESS(6,12,0)/' "
+                     "$(PKG_BUILD_DIR)/backport-include/net/sock.h\n")
+          open(p, 'w').write(s.replace(anchor, sedline + anchor, 1))
+          print('injected idempotent sed into mac80211 Build/Prepare')
+          PYEOF
+          sed -n '375,383p' package/kernel/mac80211/Makefile
+          test "$(grep -c 'LINUX_VERSION_IS_LESS(6,12,0)' package/kernel/mac80211/Makefile)" -eq 1
+          test "$(find package/kernel/mac80211/patches -name '*wifi-status-for-612*' | wc -l)" -eq 0
+
+      - name: Compile
+        working-directory: openwrt
+        run: |
+          make -j$(nproc) || {
+            echo "parallel build failed, retrying once"
+            make -j$(nproc) || {
+              echo "still failed, capture single-threaded log"
+              make -j1 V=s > ../build.log 2>&1 || true
+              tail -n 120 ../build.log
+              exit 1
+            }
+          }
+          echo "=== final kernel version ==="
+          grep -m1 'KERNEL_PATCHVER' target/linux/mediatek/Makefile
+          df -h /
+
+      - name: Save toolchain cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            openwrt/staging_dir
+            openwrt/toolchain
+          key: lean612pw-toolchain-${{ github.run_id }}
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lean612pw-build-log-${{ github.run_number }}
+          path: |
+            build.log
+            openwrt/logs/**
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Collect output
+        run: |
+          STAMP=$(date +%Y%m%d-%H%M)
+          mkdir -p out
+          cp -r openwrt/bin/targets/mediatek/filogic/* out/
+          rm -rf out/packages out/sha256sums out/config.buildinfo out/feeds.buildinfo out/manifest out/version.buildinfo
+          for f in out/*; do mv "$f" "out/${STAMP}-LEAN612PW-${f##*/}"; done
+          ls -lh out/
+          test -n "$(find out -maxdepth 1 -type f -print -quit)" || { echo "!! no firmware in out/, abort"; exit 1; }
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ax3000t-lean612pw-${{ github.run_number }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: lean-612pw-build-${{ github.run_number }}
+          name: "AX3000T LEDE 正式版(passwall+6插件 内核6.12) lean-612pw-build-${{ github.run_number }}"
+          body: |
+            lede (coolsnowwolf/lede) master 滚动最新 + 原生大分区 xiaomi_mi-router-ax3000t。
+            内核 pin 6.12；已打 NMBM 双补丁 + mac80211 backports 6.12 修复（同已验证成功版）。
+
+            编进固件：
+              - DDNSTO 远程控制（linkease 官方 ddnsto + luci-app-ddnsto）
+              - 动态 DNS（luci-app-ddns + ddns-scripts + aliyun/dnspod 服务商）
+              - UPnP（miniuppd-nftables 变体，匹配 fw4；不用 iptables 变体）
+              - IP/MAC 绑定（luci-app-arpbind）
+              - IP 限速（luci-app-eqos）
+              - 负载均衡（luci-app-mwan3）
+            代理：passwall，内核只留 sing-box + geoview + chinadns-ng。
+            其它：Argon 主题 / ttyd / autoreboot / BBR(开机自启) / LAN 默认 192.168.31.1。
+            不编进固件：oaf / homeproxy / mosdns / turboacc / xray / vlmcsd / frpc / ttyd。
+            自带软件源：dllkids(dl.openwrt.ai)，opkg update 全绿。
+
+            刷机后验收命令：
+              uname -r                                  → 6.12.x
+              sysctl net.ipv4.tcp_congestion_control    → bbr
+              logread | grep bbr-enable                 → applied: bbr
+              uci get network.lan.ipaddr                → 192.168.31.1
+              opkg update                               → 全部 Updated、无 404
+            注意：raw.githubusercontent.com 若直连不畅，开关一次 passwall 代理即可。
+              ps w | grep sing-box                      → passwall 未在 LuCI 启用前无进程属正常
+              opkg update                               → 全部 Updated、无 404
+            DNS 配置提醒：不装 mosdns，转发链只有 dnsmasq → chinadns-ng，比三件套版简单。
+          files: out/*
+          make_latest: false
+          fail_on_unmatched_files: true
