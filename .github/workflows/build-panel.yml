@@ -1,0 +1,148 @@
+name: "AX3000T 固件自助编译面板（选套餐 + 勾插件 → 自动编译）"
+
+# ============================================================
+# 这是唯一入口。GitHub 仓库 Actions 页点本 workflow → Run workflow，
+# 下拉选套餐、勾选临时插件 → Run，即自动编译并发布 Release。
+#
+# 为什么插件是"勾选框"不是"下拉多选"：
+#   GitHub Actions 手动触发界面没有多选下拉框控件，只有单选下拉 + 勾选框。
+#   所以插件清单用一组勾选框（可同时勾多个），这就是"下拉勾选清单"的落地形式。
+#
+# 守"不能编译错误"的四条设计：
+#   1. 内核随套餐自动固化：lede=6.12，ImmortalWrt 24.10.5=6.6（不开放选择）。
+#   2. 4 套餐编译主体 = 已验证成功的 4 套 workflow，逻辑一行未改。
+#   3. 临时插件过三重闸门：白名单 + feeds 可用性 + 危险依赖，3 分钟内拦下。
+#   4. 临时插件直接并进正式固件（方案 A），与套餐一起发布。
+# ============================================================
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: "① 选固件套餐（内核自动固化，无需选内核）"
+        type: choice
+        required: true
+        default: "lede-612pw"
+        options:
+          - description: "lede + 内核6.12 + passwall六件套（最新正式版）"
+            value: "lede-612pw"
+          - description: "lede + 内核6.12 + homeproxy版"
+            value: "lede-612-homeproxy"
+          - description: "lede + 内核6.12 + 纯净版（无插件，空间最大）"
+            value: "lede-612-minimal"
+          - description: "ImmortalWrt 24.10.5 + 内核6.6 + 六插件"
+            value: "immortalwrt-24105"
+
+      # ---- 临时增补插件：勾选框，可同时勾多个；不勾=套餐原样 ----
+      p_ttyd:
+        description: "临时插件：ttyd 网页终端"
+        type: boolean
+        default: false
+      p_autoreboot:
+        description: "临时插件：autoreboot 定时重启"
+        type: boolean
+        default: false
+      p_bbr:
+        description: "临时插件：BBR 加速 (kmod-tcp-bbr)"
+        type: boolean
+        default: false
+      p_argon:
+        description: "临时插件：Argon 主题"
+        type: boolean
+        default: false
+      p_ddnsto:
+        description: "临时插件：DDNSTO 远程控制"
+        type: boolean
+        default: false
+      p_ddns:
+        description: "临时插件：动态 DNS"
+        type: boolean
+        default: false
+      p_upnp:
+        description: "临时插件：UPnP"
+        type: boolean
+        default: false
+      p_arpbind:
+        description: "临时插件：IP/MAC 绑定"
+        type: boolean
+        default: false
+      p_eqos:
+        description: "临时插件：IP 限速 (eqos)"
+        type: boolean
+        default: false
+      p_mwan3:
+        description: "临时插件：多线负载均衡 (mwan3)"
+        type: boolean
+        default: false
+      p_zram:
+        description: "临时插件：zram 内存压缩"
+        type: boolean
+        default: false
+      p_tools:
+        description: "临时插件：实用工具 (curl/htop/nano/iperf3/tcpdump)"
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+jobs:
+  # 把勾选框拼成逗号分隔的包名字符串，供底层调用
+  prepare:
+    runs-on: ubuntu-latest
+    outputs:
+      extra: ${{ steps.mk.outputs.extra }}
+    steps:
+      - id: mk
+        run: |
+          P=""
+          [ "${{ inputs.p_ttyd }}"       = "true" ] && P="$P,luci-app-ttyd"
+          [ "${{ inputs.p_autoreboot }}" = "true" ] && P="$P,luci-app-autoreboot"
+          [ "${{ inputs.p_bbr }}"        = "true" ] && P="$P,kmod-tcp-bbr"
+          [ "${{ inputs.p_argon }}"      = "true" ] && P="$P,luci-theme-argon"
+          [ "${{ inputs.p_ddnsto }}"     = "true" ] && P="$P,luci-app-ddnsto"
+          [ "${{ inputs.p_ddns }}"       = "true" ] && P="$P,luci-app-ddns,ddns-scripts"
+          [ "${{ inputs.p_upnp }}"       = "true" ] && P="$P,luci-app-upnp,miniupnpd-nftables"
+          [ "${{ inputs.p_arpbind }}"    = "true" ] && P="$P,luci-app-arpbind"
+          [ "${{ inputs.p_eqos }}"       = "true" ] && P="$P,luci-app-eqos"
+          [ "${{ inputs.p_mwan3 }}"      = "true" ] && P="$P,luci-app-mwan3,mwan3"
+          [ "${{ inputs.p_zram }}"       = "true" ] && P="$P,zram-swap,kmod-zram"
+          [ "${{ inputs.p_tools }}"      = "true" ] && P="$P,curl,htop,nano,iperf3,tcpdump"
+          echo "extra=${P#,}" >> "$GITHUB_OUTPUT"
+          echo "临时插件拼接结果: ${P#,}"
+
+  # ---------- 套餐 1：lede 6.12 + passwall 六件套 ----------
+  build-lede-612pw:
+    needs: prepare
+    if: ${{ inputs.profile == 'lede-612pw' }}
+    uses: ./.github/workflows/_lib-lede-612pw.yml
+    with:
+      extra_plugins: ${{ needs.prepare.outputs.extra }}
+    secrets: inherit
+
+  # ---------- 套餐 2：lede 6.12 + homeproxy 版 ----------
+  build-lede-612-homeproxy:
+    needs: prepare
+    if: ${{ inputs.profile == 'lede-612-homeproxy' }}
+    uses: ./.github/workflows/_lib-lede-612-homeproxy.yml
+    with:
+      extra_plugins: ${{ needs.prepare.outputs.extra }}
+    secrets: inherit
+
+  # ---------- 套餐 3：lede 6.12 + 纯净版 ----------
+  build-lede-612-minimal:
+    needs: prepare
+    if: ${{ inputs.profile == 'lede-612-minimal' }}
+    uses: ./.github/workflows/_lib-lede-612-minimal.yml
+    with:
+      extra_plugins: ${{ needs.prepare.outputs.extra }}
+    secrets: inherit
+
+  # ---------- 套餐 4：ImmortalWrt 24.10.5 (内核6.6) + 六插件 ----------
+  build-immortalwrt-24105:
+    needs: prepare
+    if: ${{ inputs.profile == 'immortalwrt-24105' }}
+    uses: ./.github/workflows/_lib-immortalwrt-24105.yml
+    with:
+      extra_plugins: ${{ needs.prepare.outputs.extra }}
+    secrets: inherit
