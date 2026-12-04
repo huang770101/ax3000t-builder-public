@@ -347,12 +347,12 @@ jobs:
           EOF
           chmod +x files/etc/uci-defaults/99-enable-bbr
 
-          # --- Default LAN IP 192.168.31.1 (主人 2026-11-27 要求编译内置).
+          # --- LAN IP is injected from secret by zz9-lan-ip (see PANEL step).
           # Avoids conflict with the modem's management subnet on the
           # 192.168.1.x default; runs once on first boot via uci-defaults.
           cat > files/etc/uci-defaults/99-lan-ip <<'EOF'
           #!/bin/sh
-          uci -q set network.lan.ipaddr='192.168.31.1'
+          # LAN IP set by zz9-lan-ip (from secret); no plaintext here.
           uci -q commit network
           exit 0
           EOF
@@ -382,6 +382,57 @@ jobs:
           cat files/etc/uci-defaults/99-custom-feeds
 
 
+      - name: "PANEL: inject credentials from secrets (no plaintext in repo)"
+        working-directory: openwrt
+        env:
+          FW_ROOT_PASSWORD: ${{ secrets.ROOT_PASSWORD }}
+          FW_WIFI_PASSWORD: ${{ secrets.WIFI_PASSWORD }}
+          FW_WIFI_SSID_2G: ${{ secrets.WIFI_SSID_2G }}
+          FW_WIFI_SSID_5G: ${{ secrets.WIFI_SSID_5G }}
+          FW_LAN_IP: ${{ secrets.LAN_IP }}
+        run: |
+          test -n "$FW_ROOT_PASSWORD" || { echo "!! secret FW_ROOT_PASSWORD is empty"; exit 1; }
+          test -n "$FW_WIFI_PASSWORD" || { echo "!! secret FW_WIFI_PASSWORD is empty"; exit 1; }
+          test -n "$FW_WIFI_SSID_2G" || { echo "!! secret FW_WIFI_SSID_2G is empty"; exit 1; }
+          test -n "$FW_WIFI_SSID_5G" || { echo "!! secret FW_WIFI_SSID_5G is empty"; exit 1; }
+          test -n "$FW_LAN_IP" || { echo "!! secret FW_LAN_IP is empty"; exit 1; }
+          python3 - <<'PYEOF'
+          import os
+          d = 'files/etc/uci-defaults'
+          os.makedirs(d, exist_ok=True)
+          ip = os.environ['FW_LAN_IP']
+          rp = os.environ['FW_ROOT_PASSWORD']
+          wp = os.environ['FW_WIFI_PASSWORD']
+          s2 = os.environ['FW_WIFI_SSID_2G']
+          s5 = os.environ['FW_WIFI_SSID_5G']
+          def sq(s):
+              return "'" + s.replace("'", "'\"'\"'") + "'"
+          open(d + '/zz9-lan-ip', 'w').write(
+              '#!/bin/sh\n'
+              'uci -q set network.lan.ipaddr=' + sq(ip) + '\n'
+              'uci -q commit network\nexit 0\n')
+          rpq = sq(rp)
+          open(d + '/zz9-root-pass', 'w').write(
+              '#!/bin/sh\n'
+              "printf '%s\\n%s\\n' " + rpq + ' ' + rpq + ' | passwd root\n'
+              'exit 0\n')
+          open(d + '/zz9-wifi', 'w').write(
+              '#!/bin/sh\n'
+              'for r in radio0 radio1; do\n'
+              '    band=$(uci -q get wireless.$r.band)\n'
+              '    if [ "$band" = "2g" ]; then sid=' + sq(s2) + ';\n'
+              '    elif [ "$band" = "5g" ]; then sid=' + sq(s5) + ';\n'
+              '    else [ "$r" = radio0 ] && sid=' + sq(s2) + ' || sid=' + sq(s5) + '; fi\n'
+              '    uci -q set wireless.$r.disabled=\'0\'\n'
+              '    uci -q set wireless.default_$r.ssid="$sid"\n'
+              '    uci -q set wireless.default_$r.encryption=\'psk2\'\n'
+              '    uci -q set wireless.default_$r.key=' + sq(wp) + '\n'
+              'done\n'
+              'uci -q commit wireless\nexit 0\n')
+          for f in ['zz9-lan-ip', 'zz9-root-pass', 'zz9-wifi']:
+              os.chmod(d + '/' + f, 0o755)
+          print('credentials injected (values hidden)')
+          PYEOF
       - name: "PANEL GATE: extra plugins (whitelist + availability + no-danger)"
         if: inputs.extra_plugins != ''
         working-directory: openwrt
@@ -595,7 +646,7 @@ jobs:
               - IP 限速（luci-app-eqos）
               - 负载均衡（luci-app-mwan3）
             代理：passwall，内核只留 sing-box + geoview + chinadns-ng。
-            其它：Argon 主题 / ttyd / autoreboot / BBR(开机自启) / LAN 默认 192.168.31.1。
+            其它：Argon 主题 / ttyd / autoreboot / BBR(开机自启) / LAN 由 secret 注入。
             不编进固件：oaf / homeproxy / mosdns / turboacc / xray / vlmcsd / frpc / ttyd。
             自带软件源：dllkids(dl.openwrt.ai)，opkg update 全绿。
 
@@ -603,7 +654,7 @@ jobs:
               uname -r                                  → 6.12.x
               sysctl net.ipv4.tcp_congestion_control    → bbr
               logread | grep bbr-enable                 → applied: bbr
-              uci get network.lan.ipaddr                → 192.168.31.1
+              uci get network.lan.ipaddr                → (由 secret 注入)
               opkg update                               → 全部 Updated、无 404
             注意：raw.githubusercontent.com 若直连不畅，开关一次 passwall 代理即可。
               ps w | grep sing-box                      → passwall 未在 LuCI 启用前无进程属正常

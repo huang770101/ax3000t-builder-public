@@ -5,7 +5,7 @@ name: Build ImmortalWrt 24.10.5 AX3000T (kernel 6.6 / passwall + Argon + BBR + a
 #   passwall / Argon / BBR(必须开机自启) / 定时重启 / ttyd(网页终端) + zram(受控省内存)。
 #   Argon 出厂默认内建壁纸：24.10.5 的 luci-app-argon-config 默认 online_wallpaper='bing'，
 #     zz-argon-wallpaper 首启覆盖成 none（这次覆盖脚本是真有用，非兜底）。
-#   LAN 默认 192.168.31.1；root 密码 + WiFi(ESSID Xiaomi_14D3) 编译内置，
+#   LAN / root 密码 / WiFi(SSID+密码) 全部由 Actions secrets 编译注入，
 #     密码值走 Actions secrets（ROOT_PASSWORD / WIFI_PASSWORD），不进仓库文本。
 #   opkg 源：24.10.5 默认 opkg（USE_APK depends on BROKEN），软件源用 ImmortalWrt 官方
 #     releases/24.10.5（源码自动生成，不覆盖）；自定义源 dllkids 一条原样保留。
@@ -212,12 +212,12 @@ jobs:
           EOF
           chmod +x files/etc/uci-defaults/99-enable-bbr
 
-          # --- Default LAN IP 192.168.31.1 (主人指定).
+          # --- LAN IP injected from secret by zz9-lan-ip (see PANEL step).
           # Avoids conflict with the modem's management subnet on the
           # 192.168.1.x default; runs once on first boot via uci-defaults.
           cat > files/etc/uci-defaults/99-lan-ip <<'EOF'
           #!/bin/sh
-          uci -q set network.lan.ipaddr='192.168.31.1'
+          # LAN IP set by zz9-lan-ip (from secret); no plaintext here.
           uci -q commit network
           exit 0
           EOF
@@ -232,14 +232,14 @@ jobs:
           EOF
           chmod +x files/etc/uci-defaults/99-root-pass
 
-          # --- WiFi 编译内置（主人 2026-11-27 指定）：ESSID Xiaomi_14D3，双频同名，WPA2。
+          # --- WiFi 由 secret 经 zz9-wifi 编译注入：双频按 band 区分 SSID，WPA2。
           # config_generate 先生成 radio0/radio1（默认 disabled=1），uci-defaults 在其后执行，
           # 这里放开 disabled 并统一 SSID/密钥；壁纸由 zz-argon-wallpaper 单独处理。
           cat > files/etc/uci-defaults/99-wifi-setup <<EOF
           #!/bin/sh
           for r in radio0 radio1; do
               uci -q set wireless.\$r.disabled='0'
-              uci -q set wireless.default_\$r.ssid='Xiaomi_14D3'
+              # SSID set by zz9-wifi (from secret); no plaintext here.
               uci -q set wireless.default_\$r.encryption='psk2'
               uci -q set wireless.default_\$r.key='${WIFI_PASSWORD}'
               uci -q delete wireless.default_\$r.hidden 2>/dev/null
@@ -341,6 +341,57 @@ jobs:
           cat files/etc/opkg/customfeeds.conf
 
 
+      - name: "PANEL: inject credentials from secrets (no plaintext in repo)"
+        working-directory: openwrt
+        env:
+          FW_ROOT_PASSWORD: ${{ secrets.ROOT_PASSWORD }}
+          FW_WIFI_PASSWORD: ${{ secrets.WIFI_PASSWORD }}
+          FW_WIFI_SSID_2G: ${{ secrets.WIFI_SSID_2G }}
+          FW_WIFI_SSID_5G: ${{ secrets.WIFI_SSID_5G }}
+          FW_LAN_IP: ${{ secrets.LAN_IP }}
+        run: |
+          test -n "$FW_ROOT_PASSWORD" || { echo "!! secret FW_ROOT_PASSWORD is empty"; exit 1; }
+          test -n "$FW_WIFI_PASSWORD" || { echo "!! secret FW_WIFI_PASSWORD is empty"; exit 1; }
+          test -n "$FW_WIFI_SSID_2G" || { echo "!! secret FW_WIFI_SSID_2G is empty"; exit 1; }
+          test -n "$FW_WIFI_SSID_5G" || { echo "!! secret FW_WIFI_SSID_5G is empty"; exit 1; }
+          test -n "$FW_LAN_IP" || { echo "!! secret FW_LAN_IP is empty"; exit 1; }
+          python3 - <<'PYEOF'
+          import os
+          d = 'files/etc/uci-defaults'
+          os.makedirs(d, exist_ok=True)
+          ip = os.environ['FW_LAN_IP']
+          rp = os.environ['FW_ROOT_PASSWORD']
+          wp = os.environ['FW_WIFI_PASSWORD']
+          s2 = os.environ['FW_WIFI_SSID_2G']
+          s5 = os.environ['FW_WIFI_SSID_5G']
+          def sq(s):
+              return "'" + s.replace("'", "'\"'\"'") + "'"
+          open(d + '/zz9-lan-ip', 'w').write(
+              '#!/bin/sh\n'
+              'uci -q set network.lan.ipaddr=' + sq(ip) + '\n'
+              'uci -q commit network\nexit 0\n')
+          rpq = sq(rp)
+          open(d + '/zz9-root-pass', 'w').write(
+              '#!/bin/sh\n'
+              "printf '%s\\n%s\\n' " + rpq + ' ' + rpq + ' | passwd root\n'
+              'exit 0\n')
+          open(d + '/zz9-wifi', 'w').write(
+              '#!/bin/sh\n'
+              'for r in radio0 radio1; do\n'
+              '    band=$(uci -q get wireless.$r.band)\n'
+              '    if [ "$band" = "2g" ]; then sid=' + sq(s2) + ';\n'
+              '    elif [ "$band" = "5g" ]; then sid=' + sq(s5) + ';\n'
+              '    else [ "$r" = radio0 ] && sid=' + sq(s2) + ' || sid=' + sq(s5) + '; fi\n'
+              '    uci -q set wireless.$r.disabled=\'0\'\n'
+              '    uci -q set wireless.default_$r.ssid="$sid"\n'
+              '    uci -q set wireless.default_$r.encryption=\'psk2\'\n'
+              '    uci -q set wireless.default_$r.key=' + sq(wp) + '\n'
+              'done\n'
+              'uci -q commit wireless\nexit 0\n')
+          for f in ['zz9-lan-ip', 'zz9-root-pass', 'zz9-wifi']:
+              os.chmod(d + '/' + f, 0o755)
+          print('credentials injected (values hidden)')
+          PYEOF
       - name: "PANEL GATE: extra plugins (whitelist + availability + no-danger)"
         if: inputs.extra_plugins != ''
         working-directory: openwrt
