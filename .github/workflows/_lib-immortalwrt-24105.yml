@@ -232,7 +232,7 @@ jobs:
           EOF
           chmod +x files/etc/uci-defaults/99-root-pass
 
-          # --- WiFi 由 secret 经 zz9-wifi 编译注入：双频按 band 区分 SSID，WPA2。
+          # --- WiFi 由 secret 经 zz9-wifi 编译注入：双频同名，WPA2。
           # config_generate 先生成 radio0/radio1（默认 disabled=1），uci-defaults 在其后执行，
           # 这里放开 disabled 并统一 SSID/密钥；壁纸由 zz-argon-wallpaper 单独处理。
           cat > files/etc/uci-defaults/99-wifi-setup <<EOF
@@ -346,14 +346,12 @@ jobs:
         env:
           FW_ROOT_PASSWORD: ${{ secrets.ROOT_PASSWORD }}
           FW_WIFI_PASSWORD: ${{ secrets.WIFI_PASSWORD }}
-          FW_WIFI_SSID_2G: ${{ secrets.WIFI_SSID_2G }}
-          FW_WIFI_SSID_5G: ${{ secrets.WIFI_SSID_5G }}
+          FW_WIFI_SSID: ${{ secrets.WIFI_SSID }}
           FW_LAN_IP: ${{ secrets.LAN_IP }}
         run: |
           test -n "$FW_ROOT_PASSWORD" || { echo "!! secret FW_ROOT_PASSWORD is empty"; exit 1; }
           test -n "$FW_WIFI_PASSWORD" || { echo "!! secret FW_WIFI_PASSWORD is empty"; exit 1; }
-          test -n "$FW_WIFI_SSID_2G" || { echo "!! secret FW_WIFI_SSID_2G is empty"; exit 1; }
-          test -n "$FW_WIFI_SSID_5G" || { echo "!! secret FW_WIFI_SSID_5G is empty"; exit 1; }
+          test -n "$FW_WIFI_SSID" || { echo "!! secret FW_WIFI_SSID is empty"; exit 1; }
           test -n "$FW_LAN_IP" || { echo "!! secret FW_LAN_IP is empty"; exit 1; }
           python3 - <<'PYEOF'
           import os
@@ -362,8 +360,7 @@ jobs:
           ip = os.environ['FW_LAN_IP']
           rp = os.environ['FW_ROOT_PASSWORD']
           wp = os.environ['FW_WIFI_PASSWORD']
-          s2 = os.environ['FW_WIFI_SSID_2G']
-          s5 = os.environ['FW_WIFI_SSID_5G']
+          ssid = os.environ['FW_WIFI_SSID']
           def sq(s):
               return "'" + s.replace("'", "'\"'\"'") + "'"
           open(d + '/zz9-lan-ip', 'w').write(
@@ -378,10 +375,7 @@ jobs:
           open(d + '/zz9-wifi', 'w').write(
               '#!/bin/sh\n'
               'for r in radio0 radio1; do\n'
-              '    band=$(uci -q get wireless.$r.band)\n'
-              '    if [ "$band" = "2g" ]; then sid=' + sq(s2) + ';\n'
-              '    elif [ "$band" = "5g" ]; then sid=' + sq(s5) + ';\n'
-              '    else [ "$r" = radio0 ] && sid=' + sq(s2) + ' || sid=' + sq(s5) + '; fi\n'
+              '    sid=' + sq(ssid) + '\n'
               '    uci -q set wireless.$r.disabled=\'0\'\n'
               '    uci -q set wireless.default_$r.ssid="$sid"\n'
               '    uci -q set wireless.default_$r.encryption=\'psk2\'\n'
