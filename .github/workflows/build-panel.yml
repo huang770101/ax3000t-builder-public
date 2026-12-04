@@ -22,64 +22,60 @@ on:
         description: "① 选固件套餐（内核自动固化，无需选内核）"
         type: choice
         required: true
-        default: "lede-612pw"
+        default: "lede + 内核6.12 + passwall六件套（最新正式版）"
         options:
-          - description: "lede + 内核6.12 + passwall六件套（最新正式版）"
-            value: "lede-612pw"
-          - description: "lede + 内核6.12 + homeproxy版"
-            value: "lede-612-homeproxy"
-          - description: "lede + 内核6.12 + 纯净版（无插件，空间最大）"
-            value: "lede-612-minimal"
-          - description: "ImmortalWrt 24.10.5 + 内核6.6 + 六插件"
-            value: "immortalwrt-24105"
+          - "lede + 内核6.12 + passwall六件套（最新正式版）"
+          - "lede + 内核6.12 + homeproxy版"
+          - "lede + 内核6.12 + 纯净版（无插件，空间最大）"
+          - "ImmortalWrt 24.10.5 + 内核6.6 + 六插件"
 
       # ---- 临时增补插件：勾选框，可同时勾多个；不勾=套餐原样 ----
       p_ttyd:
-        description: "临时插件：ttyd 网页终端"
+        description: "ttyd 网页终端"
         type: boolean
         default: false
       p_autoreboot:
-        description: "临时插件：autoreboot 定时重启"
+        description: "autoreboot 定时重启"
         type: boolean
         default: false
       p_bbr:
-        description: "临时插件：BBR 加速 (kmod-tcp-bbr)"
+        description: "BBR 加速 (kmod-tcp-bbr)"
         type: boolean
         default: false
       p_argon:
-        description: "临时插件：Argon 主题"
+        description: "Argon 主题"
         type: boolean
         default: false
       p_ddnsto:
-        description: "临时插件：DDNSTO 远程控制"
+        description: "DDNSTO 远程控制"
         type: boolean
         default: false
       p_ddns:
-        description: "临时插件：动态 DNS"
+        description: "动态 DNS"
         type: boolean
         default: false
       p_upnp:
-        description: "临时插件：UPnP"
+        description: "UPnP"
         type: boolean
         default: false
       p_arpbind:
-        description: "临时插件：IP/MAC 绑定"
+        description: "IP/MAC 绑定"
         type: boolean
         default: false
       p_eqos:
-        description: "临时插件：IP 限速 (eqos)"
+        description: "IP 限速 (eqos)"
         type: boolean
         default: false
       p_mwan3:
-        description: "临时插件：多线负载均衡 (mwan3)"
+        description: "多线负载均衡 (mwan3)"
         type: boolean
         default: false
       p_zram:
-        description: "临时插件：zram 内存压缩"
+        description: "zram 内存压缩"
         type: boolean
         default: false
       p_tools:
-        description: "临时插件：实用工具 (curl/htop/nano/iperf3/tcpdump)"
+        description: "实用工具 (curl/htop/nano/iperf3/tcpdump)"
         type: boolean
         default: false
 
@@ -92,9 +88,20 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       extra: ${{ steps.mk.outputs.extra }}
+      profile_key: ${{ steps.mk.outputs.profile_key }}
     steps:
       - id: mk
         run: |
+          # 中文套餐名 -> 内部 key（下拉只显示中文，编译逻辑用 key）
+          case "${{ inputs.profile }}" in
+            *"passwall六件套"*) KEY="lede-612pw" ;;
+            *"homeproxy"*)      KEY="lede-612-homeproxy" ;;
+            *"纯净版"*)          KEY="lede-612-minimal" ;;
+            *"ImmortalWrt"*)    KEY="immortalwrt-24105" ;;
+            *) echo "!! 未知套餐: ${{ inputs.profile }}"; exit 1 ;;
+          esac
+          echo "profile_key=$KEY" >> "$GITHUB_OUTPUT"
+          echo "套餐: ${{ inputs.profile }} -> $KEY"
           P=""
           [ "${{ inputs.p_ttyd }}"       = "true" ] && P="$P,luci-app-ttyd"
           [ "${{ inputs.p_autoreboot }}" = "true" ] && P="$P,luci-app-autoreboot"
@@ -114,7 +121,7 @@ jobs:
   # ---------- 套餐 1：lede 6.12 + passwall 六件套 ----------
   build-lede-612pw:
     needs: prepare
-    if: ${{ inputs.profile == 'lede-612pw' }}
+    if: ${{ needs.prepare.outputs.profile_key == 'lede-612pw' }}
     uses: ./.github/workflows/_lib-lede-612pw.yml
     with:
       extra_plugins: ${{ needs.prepare.outputs.extra }}
@@ -123,7 +130,7 @@ jobs:
   # ---------- 套餐 2：lede 6.12 + homeproxy 版 ----------
   build-lede-612-homeproxy:
     needs: prepare
-    if: ${{ inputs.profile == 'lede-612-homeproxy' }}
+    if: ${{ needs.prepare.outputs.profile_key == 'lede-612-homeproxy' }}
     uses: ./.github/workflows/_lib-lede-612-homeproxy.yml
     with:
       extra_plugins: ${{ needs.prepare.outputs.extra }}
@@ -132,7 +139,7 @@ jobs:
   # ---------- 套餐 3：lede 6.12 + 纯净版 ----------
   build-lede-612-minimal:
     needs: prepare
-    if: ${{ inputs.profile == 'lede-612-minimal' }}
+    if: ${{ needs.prepare.outputs.profile_key == 'lede-612-minimal' }}
     uses: ./.github/workflows/_lib-lede-612-minimal.yml
     with:
       extra_plugins: ${{ needs.prepare.outputs.extra }}
@@ -141,7 +148,7 @@ jobs:
   # ---------- 套餐 4：ImmortalWrt 24.10.5 (内核6.6) + 六插件 ----------
   build-immortalwrt-24105:
     needs: prepare
-    if: ${{ inputs.profile == 'immortalwrt-24105' }}
+    if: ${{ needs.prepare.outputs.profile_key == 'immortalwrt-24105' }}
     uses: ./.github/workflows/_lib-immortalwrt-24105.yml
     with:
       extra_plugins: ${{ needs.prepare.outputs.extra }}
