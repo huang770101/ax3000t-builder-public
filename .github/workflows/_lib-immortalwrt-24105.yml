@@ -1,22 +1,6 @@
 name: 内部库·勿手动运行（面板调用）- immortalwrt-24105
 
 # 基于 build-immortalwrt.yml（master/6.18 版）改造，源码分支换 v24.10.5 稳定版（内核 6.6）。
-# 插件清单沿用 lede 最终版（主人 2026-11-29 指定）：
-#   passwall / Argon / BBR(必须开机自启) / 定时重启 / ttyd(网页终端) + zram(受控省内存)。
-#   Argon 出厂默认内建壁纸：24.10.5 的 luci-app-argon-config 默认 online_wallpaper='bing'，
-#     zz-argon-wallpaper 首启覆盖成 none（这次覆盖脚本是真有用，非兜底）。
-#   opkg 源：24.10.5 默认 opkg（USE_APK depends on BROKEN），软件源用 ImmortalWrt 官方
-#     releases/24.10.5（源码自动生成，不覆盖）；自定义源 dllkids 一条原样保留。
-#     与 master/apk 不同：dllkids 的 Packages.gz 在这里是真生效的 opkg 源。
-# 内核只留 sing-box / geoview / chinadns-ng；passwall 用 ImmortalWrt 自带（无需外部 feed）。
-# 无 Phase B、无第三方源发布（纯净版）。
-# tag = immortalwrt-24105-build-N。
-# 源码 = ImmortalWrt v24.10.5（稳定版，内核 6.6，固定 commit feeds）。
-# 与 master 版差异：Argon 是独立两包（luci-theme-argon + luci-app-argon-config）；
-#   zram 顶层 LZ4 符号在 6.6 不存在，config 已删；软件源校验改 releases/24.10.5。
-# 固定项（Argon 壁纸 / zram / Release 模板）与 lede 最终版一致。
-# Release 只发布一个能直接刷机的 squashfs-sysupgrade.bin（主人 2026-11-29 要求，其余产物不发布）。
-# 2026-11-30 纠正：本机是 stock/MTK 原厂 U-Boot，目标改 xiaomi_mi-router-ax3000t（非 ubootmod），产物为 .bin。
 
 on:
   workflow_call:
