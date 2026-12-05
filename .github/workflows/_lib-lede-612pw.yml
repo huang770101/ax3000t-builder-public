@@ -1,14 +1,6 @@
 name: 内部库·勿手动运行（面板调用）- lede-612pw
 
 # 基于 build-lean-612pw.yml（已编译成功的 passwall 版 + frpc 版）。
-# 本次按主人 2026-11-27 三修订：
-#   ① oaf/应用过滤 不编进固件（主人明确）。
-#   ② 编进固件 6 件：luci-app-ddnsto(官方linkease feed) / luci-app-ddns+ddns-scripts /
-#      luci-app-upnp(+miniupnpd-nftables) / luci-app-arpbind / luci-app-eqos / luci-app-mwan3+mwan3。
-#   - ttyd / BBR procd init / LAN 31.1 / dllkids 源 —— 全部沿用 build-12。
-# 内核只留 sing-box / geoview / chinadns-ng；feed 加 passwall_packages + passwall_luci。
-# 摘源：video（404 坏源）注释；passwall 两条源 =m 生成注释行，出厂 opkg update 全绿。
-# tag = lean-612pw-build-N。
 
 on:
   workflow_call:
