@@ -1,11 +1,7 @@
 name: 内部库·勿手动运行（面板调用）- lede-612-homeproxy
 
 # 基于 build-lean-min-612-nmbm.yml（已刷机验证能启动的纯净版骨架）。
-# 与纯净版唯一差别：换带插件 config（argon + homeproxy + BBR + autoreboot + vlmcsd），
-# 其余全部沿用：6.12 pin + NMBM 双补丁 + mac80211 Werror + backports 6.12 修复。
-# 摘掉 helloworld feed（断 xray 来源）与 video feed（第7条软件源 404 坏源）。
-# BBR 开机启用：编译期注入 /etc/sysctl.d/99-bbr.conf。
-# Release tag = lean-build-N。
+# 与纯净版唯一差别：带插件 config（argon + homeproxy + BBR + autoreboot + vlmcsd）
 
 on:
   workflow_call:
