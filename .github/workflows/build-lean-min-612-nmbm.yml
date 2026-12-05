@@ -1,14 +1,5 @@
 name: 救援线 LEDE 6.12 纯净版零插件（NMBM Winbond修复）
 
-# 基于 build-lean-min-612.yml，唯一新增：给 Lean master 打 OpenWrt 官方双段 NMBM 修复。
-# 根因：本机 AX3000T = Winbond W25N01KV NAND（OOB=96），U-Boot 按 64B OOB 写 NMBM 签名，
-#       Linux 按 96B 读 → "NMBM configuration mismatch" → UBI 起不来 → bootloop。
-# 修复（OpenWrt commit e585ae70 + 3299d19c / 24.10 回拾 db30b60）：
-#   段1 内核 mtk_bmt.c：mtk_bmt_attach() 读 mediatek,bmt-mtd-overridden-oobsize 并覆盖 oobsize=64
-#   段2 DTS：AX3000T 的 spi_nand 节点加 mediatek,bmt-mtd-overridden-oobsize = <64>;
-# Lean master 两段全缺（2026-11-25 源码逐行核对），故手动补上。
-# 纯净版：零插件；内核 6.12 与本机 6.12.100 同系列。Release tag = lean-min612nmbm-build-N。
-
 on:
   workflow_dispatch:
 
