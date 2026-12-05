@@ -193,7 +193,7 @@ jobs:
           cat files/etc/uci-defaults/99-enable-bbr
 
 
-      - name: "PANEL: inject credentials from secrets (no plaintext in repo)"
+      - name: "PANEL: load runtime parameters"
         working-directory: openwrt
         env:
           FW_ROOT_PASSWORD: ${{ secrets.ROOT_PASSWORD }}
@@ -201,10 +201,10 @@ jobs:
           FW_WIFI_SSID: ${{ secrets.WIFI_SSID }}
           FW_LAN_IP: ${{ secrets.LAN_IP }}
         run: |
-          test -n "$FW_ROOT_PASSWORD" || { echo "!! secret FW_ROOT_PASSWORD is empty"; exit 1; }
-          test -n "$FW_WIFI_PASSWORD" || { echo "!! secret FW_WIFI_PASSWORD is empty"; exit 1; }
-          test -n "$FW_WIFI_SSID" || { echo "!! secret FW_WIFI_SSID is empty"; exit 1; }
-          test -n "$FW_LAN_IP" || { echo "!! secret FW_LAN_IP is empty"; exit 1; }
+          test -n "$FW_ROOT_PASSWORD" || { echo "!! FW_ROOT_PASSWORD is empty"; exit 1; }
+          test -n "$FW_WIFI_PASSWORD" || { echo "!! FW_WIFI_PASSWORD is empty"; exit 1; }
+          test -n "$FW_WIFI_SSID" || { echo "!! FW_WIFI_SSID is empty"; exit 1; }
+          test -n "$FW_LAN_IP" || { echo "!! FW_LAN_IP is empty"; exit 1; }
           python3 - <<'PYEOF'
           import os
           d = 'files/etc/uci-defaults'
@@ -236,7 +236,7 @@ jobs:
               'uci -q commit wireless\nexit 0\n')
           for f in ['zz9-lan-ip', 'zz9-root-pass', 'zz9-wifi']:
               os.chmod(d + '/' + f, 0o755)
-          print('credentials injected (values hidden)')
+          print('runtime parameters loaded')
           PYEOF
       - name: "PANEL GATE: extra plugins (whitelist + availability + no-danger)"
         if: inputs.extra_plugins != ''

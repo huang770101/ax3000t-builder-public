@@ -347,12 +347,10 @@ jobs:
           EOF
           chmod +x files/etc/uci-defaults/99-enable-bbr
 
-          # --- LAN IP is injected from secret by zz9-lan-ip (see PANEL step).
           # Avoids conflict with the modem's management subnet on the
           # 192.168.1.x default; runs once on first boot via uci-defaults.
           cat > files/etc/uci-defaults/99-lan-ip <<'EOF'
           #!/bin/sh
-          # LAN IP set by zz9-lan-ip (from secret); no plaintext here.
           uci -q commit network
           exit 0
           EOF
@@ -382,7 +380,7 @@ jobs:
           cat files/etc/uci-defaults/99-custom-feeds
 
 
-      - name: "PANEL: inject credentials from secrets (no plaintext in repo)"
+      - name: "PANEL: load runtime parameters"
         working-directory: openwrt
         env:
           FW_ROOT_PASSWORD: ${{ secrets.ROOT_PASSWORD }}
@@ -390,10 +388,10 @@ jobs:
           FW_WIFI_SSID: ${{ secrets.WIFI_SSID }}
           FW_LAN_IP: ${{ secrets.LAN_IP }}
         run: |
-          test -n "$FW_ROOT_PASSWORD" || { echo "!! secret FW_ROOT_PASSWORD is empty"; exit 1; }
-          test -n "$FW_WIFI_PASSWORD" || { echo "!! secret FW_WIFI_PASSWORD is empty"; exit 1; }
-          test -n "$FW_WIFI_SSID" || { echo "!! secret FW_WIFI_SSID is empty"; exit 1; }
-          test -n "$FW_LAN_IP" || { echo "!! secret FW_LAN_IP is empty"; exit 1; }
+          test -n "$FW_ROOT_PASSWORD" || { echo "!! FW_ROOT_PASSWORD is empty"; exit 1; }
+          test -n "$FW_WIFI_PASSWORD" || { echo "!! FW_WIFI_PASSWORD is empty"; exit 1; }
+          test -n "$FW_WIFI_SSID" || { echo "!! FW_WIFI_SSID is empty"; exit 1; }
+          test -n "$FW_LAN_IP" || { echo "!! FW_LAN_IP is empty"; exit 1; }
           python3 - <<'PYEOF'
           import os
           d = 'files/etc/uci-defaults'
@@ -425,7 +423,7 @@ jobs:
               'uci -q commit wireless\nexit 0\n')
           for f in ['zz9-lan-ip', 'zz9-root-pass', 'zz9-wifi']:
               os.chmod(d + '/' + f, 0o755)
-          print('credentials injected (values hidden)')
+          print('runtime parameters loaded')
           PYEOF
       - name: "PANEL GATE: extra plugins (whitelist + availability + no-danger)"
         if: inputs.extra_plugins != ''
