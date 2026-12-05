@@ -520,7 +520,8 @@ jobs:
           df -h /
 
       - name: Save toolchain cache
-        if: always()
+        # 2026-12-05 修复：编译失败时不得缓存半成品工具链（踩坑清单 4.2）
+        if: success()
         uses: actions/cache/save@v4
         with:
           path: |
@@ -544,12 +545,14 @@ jobs:
           STAMP=$(date +%Y%m%d-%H%M)
           # Release 标题用北京时间编译当天（runner 默认是 UTC，会差一天）
           echo "BUILD_DATE=$(TZ=Asia/Shanghai date +%Y-%m-%d)" >> "$GITHUB_ENV"
+          # 主人 2026-12-05 要求：Release 只发一个能直接刷机的 sysupgrade 固件，其余产物一律不发布
+          SYSUP=$(find openwrt/bin/targets/mediatek/filogic -maxdepth 1 -name '*squashfs-sysupgrade.bin' -print -quit)
+          test -n "$SYSUP" || { echo "!! no squashfs-sysupgrade.bin found"; exit 1; }
           mkdir -p out
-          cp -r openwrt/bin/targets/mediatek/filogic/* out/
-          rm -rf out/packages out/sha256sums out/config.buildinfo out/feeds.buildinfo out/manifest out/version.buildinfo
-          for f in out/*; do mv "$f" "out/${STAMP}-FINAL-${f##*/}"; done
+          cp "$SYSUP" "out/${STAMP}-FINAL-${SYSUP##*/}"
           ls -lh out/
           test -n "$(find out -maxdepth 1 -type f -print -quit)" || { echo "!! no firmware in out/, abort"; exit 1; }
+          echo "=== ONLY squashfs-sysupgrade.bin will be published (主人要求精简发布) ==="
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
