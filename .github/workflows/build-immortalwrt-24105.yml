@@ -5,8 +5,8 @@ name: ③ ImmortalWrt 稳定版 24.10.5 内核6.6 六件套（插件钉旧版202
 #   passwall / Argon / BBR(必须开机自启) / 定时重启 / ttyd(网页终端) + zram(受控省内存)。
 #   Argon 出厂默认内建壁纸：24.10.5 的 luci-app-argon-config 默认 online_wallpaper='bing'，
 #     zz-argon-wallpaper 首启覆盖成 none（这次覆盖脚本是真有用，非兜底）。
-#   LAN 默认 192.168.31.1；root 密码 + WiFi(ESSID Xiaomi_14D3) 编译内置，
-#     密码值走 Actions secrets（ROOT_PASSWORD / WIFI_PASSWORD），不进仓库文本。
+#   LAN IP / root 密码 / WiFi(SSID+密码) 全部由 Actions secrets
+#     （ROOT_PASSWORD / WIFI_PASSWORD / WIFI_SSID / LAN_IP）编译注入，仓库无明文。
 #   opkg 源：24.10.5 默认 opkg（USE_APK depends on BROKEN），软件源用 ImmortalWrt 官方
 #     releases/24.10.5（源码自动生成，不覆盖）；自定义源 dllkids 一条原样保留。
 #     与 master/apk 不同：dllkids 的 Packages.gz 在这里是真生效的 opkg 源。
@@ -154,6 +154,8 @@ jobs:
         env:
           ROOT_PASSWORD: ${{ secrets.ROOT_PASSWORD }}
           WIFI_PASSWORD: ${{ secrets.WIFI_PASSWORD }}
+          WIFI_SSID: ${{ secrets.WIFI_SSID }}
+          LAN_IP: ${{ secrets.LAN_IP }}
         run: |
           # ROOT CAUSE of "BBR never active at boot" in all prior builds:
           #   The old uci-defaults script runs ONCE on first boot, and does NOT
@@ -168,6 +170,8 @@ jobs:
           # 写进固件内一次性 uci-defaults 脚本（首启执行后自动删除），绝不进仓库文本。
           test -n "$ROOT_PASSWORD" || { echo "!! secret ROOT_PASSWORD is empty - set it in repo settings"; exit 1; }
           test -n "$WIFI_PASSWORD" || { echo "!! secret WIFI_PASSWORD is empty - set it in repo settings"; exit 1; }
+          test -n "$WIFI_SSID" || { echo "!! secret WIFI_SSID is empty - set it in repo settings"; exit 1; }
+          test -n "$LAN_IP" || { echo "!! secret LAN_IP is empty - set it in repo settings"; exit 1; }
           mkdir -p files/etc/init.d
           cat > files/etc/init.d/bbr-enable <<'EOF'
           #!/bin/sh /etc/rc.common
@@ -199,12 +203,12 @@ jobs:
           EOF
           chmod +x files/etc/uci-defaults/99-enable-bbr
 
-          # --- Default LAN IP 192.168.31.1 (主人指定).
+          # --- Default LAN IP: injected from secret LAN_IP (no plaintext in repo).
           # Avoids conflict with the modem's management subnet on the
           # 192.168.1.x default; runs once on first boot via uci-defaults.
-          cat > files/etc/uci-defaults/99-lan-ip <<'EOF'
+          cat > files/etc/uci-defaults/99-lan-ip <<EOF
           #!/bin/sh
-          uci -q set network.lan.ipaddr='192.168.31.1'
+          uci -q set network.lan.ipaddr='${LAN_IP}'
           uci -q commit network
           exit 0
           EOF
@@ -219,14 +223,14 @@ jobs:
           EOF
           chmod +x files/etc/uci-defaults/99-root-pass
 
-          # --- WiFi 编译内置（主人 2026-11-27 指定）：ESSID Xiaomi_14D3，双频同名，WPA2。
+          # --- WiFi 编译内置（主人 2026-11-27 指定）：SSID 由 secret WIFI_SSID 注入，双频同名，WPA2。
           # config_generate 先生成 radio0/radio1（默认 disabled=1），uci-defaults 在其后执行，
           # 这里放开 disabled 并统一 SSID/密钥；壁纸由 zz-argon-wallpaper 单独处理。
           cat > files/etc/uci-defaults/99-wifi-setup <<EOF
           #!/bin/sh
           for r in radio0 radio1; do
               uci -q set wireless.\$r.disabled='0'
-              uci -q set wireless.default_\$r.ssid='Xiaomi_14D3'
+              uci -q set wireless.default_\$r.ssid='${WIFI_SSID}'
               uci -q set wireless.default_\$r.encryption='psk2'
               uci -q set wireless.default_\$r.key='${WIFI_PASSWORD}'
               uci -q delete wireless.default_\$r.hidden 2>/dev/null
