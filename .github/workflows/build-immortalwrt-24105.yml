@@ -1,4 +1,4 @@
-name: Build ImmortalWrt 24.10.5 AX3000T (kernel 6.6 / passwall + Argon + BBR + autoreboot + ttyd + zram)
+name: ③ ImmortalWrt 稳定版 24.10.5 内核6.6 六件套（插件钉旧版2026-02 · 不跟最新）
 
 # 基于 build-immortalwrt.yml（master/6.18 版）改造，源码分支换 v24.10.5 稳定版（内核 6.6）。
 # 插件清单沿用 lede 最终版（主人 2026-11-29 指定）：

@@ -1,4 +1,4 @@
-name: Build LEDE AX3000T (kernel 6.12 / big-partition / 5 plugins)
+name: 试验线 LEDE 6.12 大分区 homeproxy五插件（非passwall）
 
 # 基于 build-lean-min-612-nmbm.yml（已刷机验证能启动的纯净版骨架）。
 # 与纯净版唯一差别：换带插件 config（argon + homeproxy + BBR + autoreboot + vlmcsd），

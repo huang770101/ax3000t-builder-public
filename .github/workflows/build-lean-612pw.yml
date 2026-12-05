@@ -1,4 +1,4 @@
-name: Build LEDE AX3000T (kernel 6.12 / big-partition / passwall + 6插件)
+name: 试验线 LEDE 6.12 大分区 passwall+6插件（ddnsto/upnp/eqos/mwan3等）
 
 # 基于 build-lean-612pw.yml（已编译成功的 passwall 版 + frpc 版）。
 # 本次按主人 2026-11-27 三修订：

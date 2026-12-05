@@ -1,4 +1,4 @@
-name: Build ImmortalWrt AX3000T (master kernel 6.18 / passwall + Argon + BBR + autoreboot + ttyd + zram)
+name: 试验线 ImmortalWrt master 内核6.18 六件套（apk体系 · 不常用）
 
 # 基于 build-lean-final.yml（已 4 次编译成功的验证管线）改造，换 ImmortalWrt 源码。
 # 插件清单沿用 lede 最终版（主人 2026-11-29 指定）：

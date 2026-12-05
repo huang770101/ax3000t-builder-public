@@ -1,4 +1,4 @@
-name: Build LEDE AX3000T (Lean / KERNEL 6.12 / NMBM Winbond fix / MINIMAL no plugins)
+name: 内部库·勿手动运行（面板调用）- lede-612-minimal
 
 # 基于 build-lean-min-612.yml，唯一新增：给 Lean master 打 OpenWrt 官方双段 NMBM 修复。
 # 根因：本机 AX3000T = Winbond W25N01KV NAND（OOB=96），U-Boot 按 64B OOB 写 NMBM 签名，
