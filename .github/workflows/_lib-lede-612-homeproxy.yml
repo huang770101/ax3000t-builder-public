@@ -400,7 +400,8 @@ jobs:
           df -h /
 
       - name: Save toolchain cache
-        if: always()
+        # 2026-12-05 修复：编译失败时不得缓存半成品工具链（踩坑清单 4.2）
+        if: success()
         uses: actions/cache/save@v4
         with:
           path: |
@@ -422,12 +423,15 @@ jobs:
       - name: Collect output
         run: |
           STAMP=$(date +%Y%m%d-%H%M)
+          echo "BUILD_DATE=$(TZ=Asia/Shanghai date +%Y-%m-%d)" >> "$GITHUB_ENV"
+          # 主人 2026-12-05 要求：Release 只发一个能直接刷机的 sysupgrade 固件，其余产物一律不发布
+          SYSUP=$(find openwrt/bin/targets/mediatek/filogic -maxdepth 1 -name '*squashfs-sysupgrade.bin' -print -quit)
+          test -n "$SYSUP" || { echo "!! no squashfs-sysupgrade.bin found"; exit 1; }
           mkdir -p out
-          cp -r openwrt/bin/targets/mediatek/filogic/* out/
-          rm -rf out/packages out/sha256sums out/config.buildinfo out/feeds.buildinfo out/manifest out/version.buildinfo
-          for f in out/*; do mv "$f" "out/${STAMP}-LEAN612FULL-${f##*/}"; done
+          cp "$SYSUP" "out/${STAMP}-LEAN612FULL-${SYSUP##*/}"
           ls -lh out/
           test -n "$(find out -maxdepth 1 -type f -print -quit)" || { echo "!! no firmware in out/, abort"; exit 1; }
+          echo "=== ONLY squashfs-sysupgrade.bin will be published (主人要求精简发布) ==="
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -441,19 +445,14 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: lean-612full-build-${{ github.run_number }}
-          name: AX3000T LEDE 正式版(内核6.12+大分区+5插件) lean-612full-build-${{ github.run_number }}
+          name: "AX3000T - lede固件 - ${{ env.BUILD_DATE }}"
           body: |
-            lede (coolsnowwolf/lede) master 滚动最新 + 原生大分区 xiaomi_mi-router-ax3000t。
-            内核 pin 6.12；已打 NMBM 双补丁 + mac80211 backports 6.12 修复（同已验证纯净版）。
-            插件 5 项：Argon 主题 + homeproxy(含 sing-box) + BBR(开机自启) + autoreboot + vlmcsd。
-            不编：filetransfer / frpc / turboacc / passwall / mosdns / xray；IPv6 原生自带。
-            已摘 helloworld + video 两条 feed（video 即原第7条 404 坏源）。
-
-            刷机后验收命令：
-              uname -r                                  → 6.12.x
-              df -h /overlay                            → 看剩余空间
-              sysctl net.ipv4.tcp_congestion_control    → bbr
-              ps w | grep sing-box                      → homeproxy 未在 LuCI 启用前无进程属正常
+            固件插件说明：
+            - HomeProxy       （luci-app-homeproxy）
+            - Argon           （luci-theme-argon）
+            - BBR             （kmod-tcp-bbr）
+            - 定时重启        （luci-app-autoreboot）
+            - vlmcsd          （vlmcsd）
           files: out/*
           make_latest: false
           fail_on_unmatched_files: true

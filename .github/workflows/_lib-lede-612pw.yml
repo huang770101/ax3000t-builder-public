@@ -586,7 +586,8 @@ jobs:
           df -h /
 
       - name: Save toolchain cache
-        if: always()
+        # 2026-12-05 修复：编译失败时不得缓存半成品工具链（踩坑清单 4.2）
+        if: success()
         uses: actions/cache/save@v4
         with:
           path: |
@@ -608,12 +609,15 @@ jobs:
       - name: Collect output
         run: |
           STAMP=$(date +%Y%m%d-%H%M)
+          echo "BUILD_DATE=$(TZ=Asia/Shanghai date +%Y-%m-%d)" >> "$GITHUB_ENV"
+          # 主人 2026-12-05 要求：Release 只发一个能直接刷机的 sysupgrade 固件，其余产物一律不发布
+          SYSUP=$(find openwrt/bin/targets/mediatek/filogic -maxdepth 1 -name '*squashfs-sysupgrade.bin' -print -quit)
+          test -n "$SYSUP" || { echo "!! no squashfs-sysupgrade.bin found"; exit 1; }
           mkdir -p out
-          cp -r openwrt/bin/targets/mediatek/filogic/* out/
-          rm -rf out/packages out/sha256sums out/config.buildinfo out/feeds.buildinfo out/manifest out/version.buildinfo
-          for f in out/*; do mv "$f" "out/${STAMP}-LEAN612PW-${f##*/}"; done
+          cp "$SYSUP" "out/${STAMP}-LEAN612PW-${SYSUP##*/}"
           ls -lh out/
           test -n "$(find out -maxdepth 1 -type f -print -quit)" || { echo "!! no firmware in out/, abort"; exit 1; }
+          echo "=== ONLY squashfs-sysupgrade.bin will be published (主人要求精简发布) ==="
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -627,33 +631,20 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: lean-612pw-build-${{ github.run_number }}
-          name: "AX3000T LEDE 正式版(passwall+6插件 内核6.12) lean-612pw-build-${{ github.run_number }}"
+          name: "AX3000T - lede固件 - ${{ env.BUILD_DATE }}"
           body: |
-            lede (coolsnowwolf/lede) master 滚动最新 + 原生大分区 xiaomi_mi-router-ax3000t。
-            内核 pin 6.12；已打 NMBM 双补丁 + mac80211 backports 6.12 修复（同已验证成功版）。
-
-            编进固件：
-              - DDNSTO 远程控制（linkease 官方 ddnsto + luci-app-ddnsto）
-              - 动态 DNS（luci-app-ddns + ddns-scripts + aliyun/dnspod 服务商）
-              - UPnP（miniuppd-nftables 变体，匹配 fw4；不用 iptables 变体）
-              - IP/MAC 绑定（luci-app-arpbind）
-              - IP 限速（luci-app-eqos）
-              - 负载均衡（luci-app-mwan3）
-            代理：passwall，内核只留 sing-box + geoview + chinadns-ng。
-            其它：Argon 主题 / ttyd / autoreboot / BBR(开机自启) / LAN 由 secret 注入。
-            不编进固件：oaf / homeproxy / mosdns / turboacc / xray / vlmcsd / frpc / ttyd。
-            自带软件源：dllkids(dl.openwrt.ai)，opkg update 全绿。
-
-            刷机后验收命令：
-              uname -r                                  → 6.12.x
-              sysctl net.ipv4.tcp_congestion_control    → bbr
-              logread | grep bbr-enable                 → applied: bbr
-              uci get network.lan.ipaddr                → (由 secret 注入)
-              opkg update                               → 全部 Updated、无 404
-            注意：raw.githubusercontent.com 若直连不畅，开关一次 passwall 代理即可。
-              ps w | grep sing-box                      → passwall 未在 LuCI 启用前无进程属正常
-              opkg update                               → 全部 Updated、无 404
-            DNS 配置提醒：不装 mosdns，转发链只有 dnsmasq → chinadns-ng，比三件套版简单。
+            固件插件说明：
+            - PassWall        （luci-app-passwall）
+            - DDNSTO          （luci-app-ddnsto）
+            - DDNS            （luci-app-ddns）
+            - UPnP            （luci-app-upnp）
+            - IP/MAC绑定      （luci-app-arpbind）
+            - IP限速          （luci-app-eqos）
+            - 负载均衡        （luci-app-mwan3）
+            - Argon           （luci-theme-argon）
+            - BBR             （kmod-tcp-bbr）
+            - 定时重启        （luci-app-autoreboot）
+            - ttyd            （luci-app-ttyd）
           files: out/*
           make_latest: false
           fail_on_unmatched_files: true

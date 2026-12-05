@@ -569,7 +569,8 @@ jobs:
           df -h /
 
       - name: Save toolchain cache
-        if: always()
+        # 2026-12-05 修复：编译失败时不得缓存半成品工具链（踩坑清单 4.2）
+        if: success()
         uses: actions/cache/save@v4
         with:
           path: |

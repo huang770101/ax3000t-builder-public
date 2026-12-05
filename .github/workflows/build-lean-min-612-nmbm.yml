@@ -249,7 +249,8 @@ jobs:
           df -h /
 
       - name: Save toolchain cache
-        if: always()
+        # 2026-12-05 修复：编译失败时不得缓存半成品工具链（踩坑清单 4.2）
+        if: success()
         uses: actions/cache/save@v4
         with:
           path: |
@@ -271,12 +272,15 @@ jobs:
       - name: Collect output
         run: |
           STAMP=$(date +%Y%m%d-%H%M)
+          echo "BUILD_DATE=$(TZ=Asia/Shanghai date +%Y-%m-%d)" >> "$GITHUB_ENV"
+          # 主人 2026-12-05 要求：Release 只发一个能直接刷机的 sysupgrade 固件，其余产物一律不发布
+          SYSUP=$(find openwrt/bin/targets/mediatek/filogic -maxdepth 1 -name '*squashfs-sysupgrade.bin' -print -quit)
+          test -n "$SYSUP" || { echo "!! no squashfs-sysupgrade.bin found"; exit 1; }
           mkdir -p out
-          cp -r openwrt/bin/targets/mediatek/filogic/* out/
-          rm -rf out/packages out/sha256sums out/config.buildinfo out/feeds.buildinfo out/manifest out/version.buildinfo
-          for f in out/*; do mv "$f" "out/${STAMP}-LEANMIN612NMBM-${f##*/}"; done
+          cp "$SYSUP" "out/${STAMP}-LEANMIN612NMBM-${SYSUP##*/}"
           ls -lh out/
-          test -n "$(find out -maxdepth 1 -type f -print -quit)" || { echo "!! no firmware files in out/, abort"; exit 1; }
+          test -n "$(find out -maxdepth 1 -type f -print -quit)" || { echo "!! no firmware in out/, abort"; exit 1; }
+          echo "=== ONLY squashfs-sysupgrade.bin will be published (主人要求精简发布) ==="
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4
@@ -290,21 +294,10 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: lean-min612nmbm-build-${{ github.run_number }}
-          name: AX3000T LEDE 纯净版(KERNEL 6.12 + NMBM fix) build-${{ github.run_number }}
+          name: "AX3000T - lede固件 - ${{ env.BUILD_DATE }}"
           body: |
-            Lean (coolsnowwolf/lede) master + 原生大分区 xiaomi_mi-router-ax3000t。
-            内核 6.12（与本机 6.12.100 同系列）；零插件纯净版。
-            已打 OpenWrt 官方 Winbond NAND NMBM 双段修复（e585ae70 + 3299d19c）：
-              - mtk_bmt.c 支持 mediatek,bmt-mtd-overridden-oobsize
-              - AX3000T DTS 加 mediatek,bmt-mtd-overridden-oobsize = <64>
-            目的：修复本机 Winbond NAND "NMBM configuration mismatch" 导致的 bootloop。
-
-            刷机后验收命令：
-              dmesg | grep -i nmbm
-                → 应见 "NMBM: mtd OOB size has been overridden to 64B" 与 "NMBM has been successfully attached"
-                → 不应再是 "NMBM configuration mismatch"
-              df -h /overlay
-                → 可用空间应 ≥50M
+            固件插件说明：
+            - 无插件（纯净系统，仅基础功能，空间最大）
           files: out/*
           make_latest: false
           fail_on_unmatched_files: true
