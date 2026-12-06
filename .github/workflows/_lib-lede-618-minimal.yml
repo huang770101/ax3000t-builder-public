@@ -1,0 +1,393 @@
+name: 实验线·6.18内核纯净版(AX3000T刷机测试) - lede-618-minimal
+
+# 6.18 测试线：零插件；内核 6.18（lede 默认内核，补丁齐全）
+# 2026-12-06 建：用于测试本机能否正常刷 6.18；不动 6.12 稳定线
+
+on:
+  workflow_call:
+    inputs:
+      extra_plugins:
+        description: "临时增补插件（逗号分隔的包名，由面板传入；留空则用套餐原样配置）"
+        type: string
+        required: false
+        default: ""
+  workflow_dispatch:
+    inputs:
+      extra_plugins:
+        description: "临时增补插件（逗号分隔的包名；留空则用套餐原样配置）"
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+env:
+  REPO_URL: https://github.com/coolsnowwolf/lede
+  REPO_BRANCH: master
+  DEVICE: xiaomi_mi-router-ax3000t
+  KERNEL_VER: "6.18"
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/.ghcup /opt/hostedtoolcache/go \
+            /usr/local/go /usr/local/share/powershell
+          sudo docker image prune -af >/dev/null 2>&1 || true
+          df -h /
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get -y install build-essential clang flex bison g++ gawk gcc gettext git \
+            libncurses-dev libssl-dev libelf-dev make python3 python-is-python3 rsync unzip \
+            zlib1g-dev file swig wget curl
+
+      - name: Clone source (Lean lede master)
+        run: |
+          git clone --depth 1 -b $REPO_BRANCH $REPO_URL openwrt
+          cd openwrt
+          echo "=== source identity ==="
+          git log -1 --format="commit: %h %ad %s" --date=short
+
+      - name: "Pin kernel ${KERNEL_VER} (6.18 = lede default; keep explicit)"
+        working-directory: openwrt
+        run: |
+          python3 - <<'PYEOF'
+          import os
+          ver = os.environ['KERNEL_VER']
+          p = 'target/linux/mediatek/Makefile'
+          s = open(p).read()
+          old = 'KERNEL_PATCHVER:=6.18'
+          new = 'KERNEL_PATCHVER:=' + ver
+          assert old in s, '!! KERNEL_PATCHVER:=6.18 not found - upstream Makefile changed, patch needs review'
+          open(p, 'w').write(s.replace(old, new, 1))
+          print('pinned mediatek KERNEL_PATCHVER 6.18 ->', ver)
+          PYEOF
+          grep -n 'KERNEL_PATCHVER\|KERNEL_TESTING_PATCHVER' target/linux/mediatek/Makefile
+          echo "=== confirm ${KERNEL_VER} patch/files dirs exist ==="
+          test -d target/linux/mediatek/patches-${KERNEL_VER} && echo "  OK patches-${KERNEL_VER}"
+          test -d target/linux/mediatek/files-${KERNEL_VER} && echo "  OK files-${KERNEL_VER}"
+
+      - name: "PATCH 1/2 - kernel mtk_bmt.c: support bmt-mtd-overridden-oobsize"
+        working-directory: openwrt
+        run: |
+          python3 - <<'PYEOF'
+          p = 'target/linux/generic/files/drivers/mtd/nand/mtk_bmt.c'
+          s = open(p).read()
+
+          anchor1 = 'int mtk_bmt_attach(struct mtd_info *mtd)\n{\n\tstruct device_node *np;\n\tint ret = 0;\n'
+          repl1   = 'int mtk_bmt_attach(struct mtd_info *mtd)\n{\n\tstruct device_node *np;\n\tint ret = 0;\n\tu32 overridden_oobsize = 0;\n'
+          assert s.count(anchor1) == 1, '!! anchor1 count != 1 (%d) - upstream changed' % s.count(anchor1)
+          s = s.replace(anchor1, repl1, 1)
+
+          anchor2 = '\tbmtd.mtd = mtd;\n\tmtk_bmt_replace_ops(mtd);\n\n\tbmtd.blk_size = mtd->erasesize;'
+          repl2 = ('\tbmtd.mtd = mtd;\n\tmtk_bmt_replace_ops(mtd);\n\n'
+                   '\tif (!of_property_read_u32(np, "mediatek,bmt-mtd-overridden-oobsize",\n'
+                   '\t\t\t\t\t  &overridden_oobsize))\n'
+                   '\t\tif (overridden_oobsize < bmtd.mtd->oobsize) {\n'
+                   '\t\t\tbmtd.mtd->oobsize = overridden_oobsize;\n'
+                   '\t\t\tpr_info("NMBM: mtd OOB size has been overridden to %luB\\n",\n'
+                   '\t\t\t\t(long unsigned int)bmtd.mtd->oobsize);\n'
+                   '\t\t}\n\n'
+                   '\tbmtd.blk_size = mtd->erasesize;')
+          assert s.count(anchor2) == 1, '!! anchor2 count != 1 (%d) - upstream changed' % s.count(anchor2)
+          s = s.replace(anchor2, repl2, 1)
+
+          open(p, 'w').write(s)
+          print('PATCH1 applied: mtk_bmt.c overrides oobsize from DTS property')
+          PYEOF
+          echo "=== verify PATCH 1 ==="
+          grep -n 'overridden_oobsize\|bmt-mtd-overridden-oobsize' target/linux/generic/files/drivers/mtd/nand/mtk_bmt.c
+
+      - name: "PATCH 2/2 - DTS: add mediatek,bmt-mtd-overridden-oobsize = <64>"
+        working-directory: openwrt
+        run: |
+          python3 - <<'PYEOF'
+          p = 'target/linux/mediatek/dts/mt7981b-xiaomi_mi-router.dtsi'
+          s = open(p).read()
+          anchor = '\t\tmediatek,nmbm;\n\t\tmediatek,bmt-max-ratio = <1>;\n\t\tmediatek,bmt-max-reserved-blocks = <64>;\n'
+          repl   = anchor + '\t\tmediatek,bmt-mtd-overridden-oobsize = <64>;\n'
+          assert s.count(anchor) == 1, '!! DTS anchor count != 1 (%d) - upstream changed' % s.count(anchor)
+          assert 'bmt-mtd-overridden-oobsize' not in s, '!! DTS already has property, refusing double patch'
+          open(p, 'w').write(s.replace(anchor, repl, 1))
+          print('PATCH2 applied: DTS oobsize override = 64')
+          PYEOF
+          echo "=== verify PATCH 2 ==="
+          grep -n -A4 'mediatek,nmbm' target/linux/mediatek/dts/mt7981b-xiaomi_mi-router.dtsi
+
+      - name: "Assert both NMBM fixes present before make"
+        working-directory: openwrt
+        run: |
+          grep -q 'bmt-mtd-overridden-oobsize' target/linux/generic/files/drivers/mtd/nand/mtk_bmt.c || { echo "!! PATCH1 missing"; exit 1; }
+          grep -q 'mediatek,bmt-mtd-overridden-oobsize = <64>' target/linux/mediatek/dts/mt7981b-xiaomi_mi-router.dtsi || { echo "!! PATCH2 missing"; exit 1; }
+          echo "OK both NMBM fixes present"
+
+      - name: "Init feeds (packages/luci/routing/telephony/video; helloworld removed)"
+        working-directory: openwrt
+        run: |
+          sed -i '/helloworld/s/^/#/' feeds.conf.default
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Load config (MINIMAL - no plugins)
+        working-directory: openwrt
+        run: |
+          cp ../config/ax3000t-lean-minimal.config .config
+          make defconfig
+          grep -q "DEVICE_${DEVICE}=y" .config || { echo "!! device not selected"; exit 1; }
+          echo "=== FULL selected package list (purity audit) ==="
+          grep -E '^CONFIG_PACKAGE_.*=y$' .config | sed 's/^CONFIG_PACKAGE_//; s/=y$//' | sort
+          echo "=== total selected packages ==="
+          grep -cE '^CONFIG_PACKAGE_.*=y$' .config
+          echo "=== unwanted plugins (must all be absent) ==="
+          if grep -qE "^CONFIG_PACKAGE_(luci-app-(homeproxy|passwall|passwall2|mosdns|argon-config|filetransfer|autoreboot|vlmcsd|frpc)|sing-box|luci-theme-argon|vlmcsd|frpc|mosdns|xray-core|v2ray-plugin|frps)=y" .config; then
+            echo "!! a plugin sneaked in on a MINIMAL build"
+            exit 1
+          fi
+          echo "  OK  no plugins"
+
+
+      - name: "PANEL: load runtime parameters"
+        working-directory: openwrt
+        env:
+          FW_ROOT_PASSWORD: ${{ secrets.ROOT_PASSWORD }}
+          FW_WIFI_PASSWORD: ${{ secrets.WIFI_PASSWORD }}
+          FW_WIFI_SSID: ${{ secrets.WIFI_SSID }}
+          FW_LAN_IP: ${{ secrets.LAN_IP }}
+        run: |
+          test -n "$FW_ROOT_PASSWORD" || { echo "!! FW_ROOT_PASSWORD is empty"; exit 1; }
+          test -n "$FW_WIFI_PASSWORD" || { echo "!! FW_WIFI_PASSWORD is empty"; exit 1; }
+          test -n "$FW_WIFI_SSID" || { echo "!! FW_WIFI_SSID is empty"; exit 1; }
+          test -n "$FW_LAN_IP" || { echo "!! FW_LAN_IP is empty"; exit 1; }
+          python3 - <<'PYEOF'
+          import os
+          d = 'files/etc/uci-defaults'
+          os.makedirs(d, exist_ok=True)
+          ip = os.environ['FW_LAN_IP']
+          rp = os.environ['FW_ROOT_PASSWORD']
+          wp = os.environ['FW_WIFI_PASSWORD']
+          ssid = os.environ['FW_WIFI_SSID']
+          def sq(s):
+              return "'" + s.replace("'", "'\"'\"'") + "'"
+          open(d + '/zz9-lan-ip', 'w').write(
+              '#!/bin/sh\n'
+              'uci -q set network.lan.ipaddr=' + sq(ip) + '\n'
+              'uci -q commit network\nexit 0\n')
+          rpq = sq(rp)
+          open(d + '/zz9-root-pass', 'w').write(
+              '#!/bin/sh\n'
+              "printf '%s\\n%s\\n' " + rpq + ' ' + rpq + ' | passwd root\n'
+              'exit 0\n')
+          open(d + '/zz9-wifi', 'w').write(
+              '#!/bin/sh\n'
+              'for r in radio0 radio1; do\n'
+              '    sid=' + sq(ssid) + '\n'
+              '    uci -q set wireless.$r.disabled=\'0\'\n'
+              '    uci -q set wireless.default_$r.ssid="$sid"\n'
+              '    uci -q set wireless.default_$r.encryption=\'psk2\'\n'
+              '    uci -q set wireless.default_$r.key=' + sq(wp) + '\n'
+              'done\n'
+              'uci -q commit wireless\nexit 0\n')
+          for f in ['zz9-lan-ip', 'zz9-root-pass', 'zz9-wifi']:
+              os.chmod(d + '/' + f, 0o755)
+          print('runtime parameters loaded')
+          PYEOF
+      - name: "PANEL GATE: extra plugins (whitelist + availability + no-danger)"
+        if: inputs.extra_plugins != ''
+        working-directory: openwrt
+        env:
+          EXTRA_PLUGINS: ${{ inputs.extra_plugins }}
+        run: |
+          python3 - <<'PYEOF'
+          import os, re, subprocess, sys
+          raw = os.environ.get('EXTRA_PLUGINS', '').strip()
+          pkgs = [p.strip() for p in raw.split(',') if p.strip()]
+          if not pkgs:
+              print('no extra plugins requested')
+              sys.exit(0)
+
+          # 1) 白名单：候选清单里才允许（A 方案：下拉勾选，杜绝拼错名/注入）
+          ALLOW = set((
+              "luci-app-ttyd ttyd luci-app-autoreboot kmod-tcp-bbr luci-theme-argon luci-app-argon-config "
+              "zram-swap kmod-zram luci-app-ddnsto ddnsto luci-app-ddns ddns-scripts ddns-scripts-services "
+              "ddns-scripts_aliyun ddns-scripts_dnspod luci-app-upnp miniupnpd-nftables luci-app-arpbind "
+              "luci-app-eqos luci-app-mwan3 mwan3 curl htop nano iperf3 tcpdump luci-app-banip banip"
+          ).split())
+          # 2) 危险依赖：出现即拒（反拉 xray/抢透明代理/内核模块冲突）
+          DANGER = re.compile(r'(xray|openclash|mihomo|clash|vssr|ssr-plus|passwall2|homeproxy|'
+                              r'turboacc|oaf|mosdns|smartdns|haproxy|hysteria|naiveproxy|'
+                              r'shadowsock|v2ray|simple-obfs|shadow-tls|dae|easytier|istore)', re.I)
+
+          for p in pkgs:
+              if p not in ALLOW:
+                  sys.exit('!! PANEL GATE: plugin not in candidate whitelist: ' + p)
+              if DANGER.search(p):
+                  sys.exit('!! PANEL GATE: dangerous/conflicting plugin rejected: ' + p)
+
+          # 3) 可用性：源码 feeds 里必须有 Makefile，否则 defconfig 会静默丢弃
+          missing = []
+          for p in pkgs:
+              r = subprocess.run(['bash', '-c',
+                  'find package/feeds package/lean -maxdepth 3 -path "*/%s/Makefile" -print -quit 2>/dev/null' % p],
+                  capture_output=True, text=True)
+              if not r.stdout.strip():
+                  missing.append(p)
+          if missing:
+              sys.exit('!! PANEL GATE: plugin Makefile not found in feeds (won\'t compile): ' + ', '.join(missing))
+
+          # 4) 注入：追加 =y 到 .config，重新 defconfig
+          with open('.config', 'a') as f:
+              f.write('\n# === PANEL extra plugins ===\n')
+              for p in pkgs:
+                  f.write('CONFIG_PACKAGE_%s=y\n' % p)
+          print('PANEL GATE: requested extra plugins =', ', '.join(pkgs))
+          r = subprocess.run(['make', 'defconfig'], capture_output=True, text=True)
+          if r.returncode != 0:
+              sys.exit('!! PANEL GATE: make defconfig failed after injection:\n' + r.stderr[-2000:])
+
+          # 5) 二次核对：请求的包必须真的变成 =y（依赖/符号不匹配会被 defconfig 丢）
+          cfg = open('.config').read()
+          dropped = [p for p in pkgs if ('CONFIG_PACKAGE_%s=y' % p) not in cfg]
+          if dropped:
+              sys.exit('!! PANEL GATE: defconfig dropped these plugins (dependency/symbol mismatch): ' + ', '.join(dropped))
+
+          # 6) 反拉核对：危险包不许因为依赖被拽进来
+          on = [m.group(1) for m in re.finditer(r'^CONFIG_PACKAGE_([^=]+)=y$', cfg, re.M)]
+          pulled = [x for x in on if DANGER.search(x)]
+          if pulled:
+              sys.exit('!! PANEL GATE: dangerous plugins pulled in as dependencies: ' + ', '.join(pulled[:20]))
+
+          print('PANEL GATE PASS: all extra plugins selected and no dangerous deps')
+          print('  extra plugin count:', len(pkgs))
+          PYEOF
+
+      - name: Restore downloads cache
+        uses: actions/cache/restore@v4
+        with:
+          path: openwrt/dl
+          key: lean618min-dl-${{ github.run_id }}
+          restore-keys: |
+            lean618min-dl-
+            lean612-dl-
+            lean-dl-
+
+      - name: Download sources
+        working-directory: openwrt
+        run: |
+          make download -j16
+          find dl -size -1kc -delete || true
+          make download -j16
+
+      - name: Save downloads cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: openwrt/dl
+          key: lean618min-dl-${{ github.run_id }}
+
+      - name: Restore toolchain cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            openwrt/staging_dir
+            openwrt/toolchain
+          key: lean618min-toolchain-${{ github.run_id }}
+          restore-keys: |
+            lean618min-toolchain-
+
+      - name: "Fix mac80211 Werror"
+        working-directory: openwrt
+        run: |
+          python3 - <<'PYEOF'
+          p = 'package/kernel/mac80211/Makefile'
+          s = open(p).read()
+          old = 'EXTRA_CFLAGS="-I$(PKG_BUILD_DIR)/include $(IREMAP_CFLAGS) $(C_DEFINES)"'
+          new = 'EXTRA_CFLAGS="-I$(PKG_BUILD_DIR)/include $(IREMAP_CFLAGS) $(C_DEFINES) -Wno-error=incompatible-pointer-types"'
+          assert old in s, '!! EXTRA_CFLAGS pattern not found - upstream Makefile changed, patch needs review'
+          open(p, 'w').write(s.replace(old, new, 1))
+          print('patched mac80211 Makefile')
+          PYEOF
+          grep -n 'Wno-error=incompatible-pointer-types' package/kernel/mac80211/Makefile
+
+      - name: Compile
+        working-directory: openwrt
+        run: |
+          make -j$(nproc) || {
+            echo "parallel build failed, retrying once"
+            make -j$(nproc) || {
+              echo "still failed, capture single-threaded log"
+              make -j1 V=s > ../build.log 2>&1 || true
+              tail -n 120 ../build.log
+              exit 1
+            }
+          }
+          echo "=== final kernel version ==="
+          grep -m1 'KERNEL_PATCHVER' target/linux/mediatek/Makefile
+          echo "=== NMBM fixes still present after make ==="
+          grep -c 'bmt-mtd-overridden-oobsize' target/linux/generic/files/drivers/mtd/nand/mtk_bmt.c
+          grep -c 'mediatek,bmt-mtd-overridden-oobsize = <64>' target/linux/mediatek/dts/mt7981b-xiaomi_mi-router.dtsi
+          df -h /
+
+      - name: Save toolchain cache
+        # 2026-12-05 修复：编译失败时不得缓存半成品工具链（踩坑清单 4.2）
+        if: success()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            openwrt/staging_dir
+            openwrt/toolchain
+          key: lean618min-toolchain-${{ github.run_id }}
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lean-618min-build-log-${{ github.run_number }}
+          path: |
+            build.log
+            openwrt/logs/**
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Collect output
+        run: |
+          STAMP=$(date +%Y%m%d-%H%M)
+          echo "BUILD_DATE=$(TZ=Asia/Shanghai date +%Y-%m-%d)" >> "$GITHUB_ENV"
+          # 主人 2026-12-05 要求：Release 只发一个能直接刷机的 sysupgrade 固件，其余产物一律不发布
+          SYSUP=$(find openwrt/bin/targets/mediatek/filogic -maxdepth 1 -name '*squashfs-sysupgrade.bin' -print -quit)
+          test -n "$SYSUP" || { echo "!! no squashfs-sysupgrade.bin found"; exit 1; }
+          mkdir -p out
+          cp "$SYSUP" "out/${STAMP}-LEAN618MIN-${SYSUP##*/}"
+          ls -lh out/
+          test -n "$(find out -maxdepth 1 -type f -print -quit)" || { echo "!! no firmware in out/, abort"; exit 1; }
+          echo "=== ONLY squashfs-sysupgrade.bin will be published (主人要求精简发布) ==="
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ax3000t-lean-618min-${{ github.run_number }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: lean-618min-${{ github.run_id }}
+          name: "AX3000T - lede纯净版6.18内核(0件) - ${{ env.BUILD_DATE }}"
+          body: |
+            固件插件说明：
+            - 无插件（纯净系统，仅基础功能，空间最大）
+          files: out/*
+          make_latest: false
+          fail_on_unmatched_files: true
