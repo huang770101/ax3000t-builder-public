@@ -620,7 +620,7 @@ jobs:
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: lean-612pw-build-${{ github.run_number }}
+          tag_name: lean-612pw-${{ github.run_id }}
           name: "AX3000T - lede全功能版(11件) - ${{ env.BUILD_DATE }}"
           body: |
             固件插件说明：
