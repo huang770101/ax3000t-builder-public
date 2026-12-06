@@ -1,4 +1,4 @@
-name: ② LEDE 最终版 内核6.12 + passwall六件套（当前路由器在用 · 插件跟最新）
+name: ② 精简版·当前在用（PassWall+Argon+BBR+重启+ttyd+zram，仅6件 · 插件跟最新）
 
 on:
   workflow_dispatch:
@@ -553,7 +553,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: lean-final-build-${{ github.run_number }}
-          name: "AX3000T - lede固件 - ${{ env.BUILD_DATE }}"
+          name: "AX3000T - lede精简版(6件) - ${{ env.BUILD_DATE }}"
           body: |
             固件插件说明：
             - PassWall          （luci-app-passwall）

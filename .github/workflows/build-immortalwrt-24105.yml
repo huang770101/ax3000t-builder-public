@@ -1,4 +1,4 @@
-name: ③ ImmortalWrt 稳定版 24.10.5 内核6.6 六件套（插件钉旧版2026-02 · 不跟最新）
+name: ③ ImmortalWrt 24.10.5 备选（插件同②精简版 · 钉旧版2026-02）
 
 on:
   workflow_dispatch:

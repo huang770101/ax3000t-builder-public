@@ -22,12 +22,12 @@ on:
         description: "① 选固件套餐（内核自动固化，无需选内核）"
         type: choice
         required: true
-        default: "lede + 内核6.12 + passwall六件套（最新正式版）"
+        default: "lede 6.12 全功能版（PassWall + DDNSTO/DDNS/UPnP/绑定/限速/负载均衡 + Argon/BBR/重启/ttyd）"
         options:
-          - "lede + 内核6.12 + passwall六件套（最新正式版）"
-          - "lede + 内核6.12 + homeproxy版"
-          - "lede + 内核6.12 + 纯净版（无插件，空间最大）"
-          - "ImmortalWrt 24.10.5 + 内核6.6 + 六插件"
+          - "lede 6.12 全功能版（PassWall + DDNSTO/DDNS/UPnP/绑定/限速/负载均衡 + Argon/BBR/重启/ttyd）"
+          - "lede 6.12 homeproxy 版（代理用 HomeProxy，其余5件）"
+          - "lede 6.12 纯净版（零插件，空间最大）"
+          - "ImmortalWrt 24.10.5 全功能版（插件清单同 lede 全功能版 · 钉旧版2026-02）"
 
       # ---- 临时增补插件：勾选框，可同时勾多个；不勾=套餐原样 ----
       p_ttyd:
@@ -94,10 +94,10 @@ jobs:
         run: |
           # 中文套餐名 -> 内部 key（下拉只显示中文，编译逻辑用 key）
           case "${{ inputs.profile }}" in
-            *"passwall六件套"*) KEY="lede-612pw" ;;
-            *"homeproxy"*)      KEY="lede-612-homeproxy" ;;
-            *"纯净版"*)          KEY="lede-612-minimal" ;;
-            *"ImmortalWrt"*)    KEY="immortalwrt-24105" ;;
+            *"HomeProxy"*|*"homeproxy"*) KEY="lede-612-homeproxy" ;;
+            *"纯净版"*)                   KEY="lede-612-minimal" ;;
+            *"ImmortalWrt"*)              KEY="immortalwrt-24105" ;;
+            *"PassWall"*)                 KEY="lede-612pw" ;;
             *) echo "!! 未知套餐: ${{ inputs.profile }}"; exit 1 ;;
           esac
           echo "profile_key=$KEY" >> "$GITHUB_OUTPUT"
@@ -118,7 +118,7 @@ jobs:
           echo "extra=${P#,}" >> "$GITHUB_OUTPUT"
           echo "临时插件拼接结果: ${P#,}"
 
-  # ---------- 套餐 1：lede 6.12 + passwall 六件套 ----------
+  # ---------- 套餐 1：lede 6.12 全功能版（PassWall + 6 个功能插件 + 常规件） ----------
   build-lede-612pw:
     needs: prepare
     if: ${{ needs.prepare.outputs.profile_key == 'lede-612pw' }}
@@ -127,7 +127,7 @@ jobs:
       extra_plugins: ${{ needs.prepare.outputs.extra }}
     secrets: inherit
 
-  # ---------- 套餐 2：lede 6.12 + homeproxy 版 ----------
+  # ---------- 套餐 2：lede 6.12 homeproxy 版 ----------
   build-lede-612-homeproxy:
     needs: prepare
     if: ${{ needs.prepare.outputs.profile_key == 'lede-612-homeproxy' }}
@@ -136,7 +136,7 @@ jobs:
       extra_plugins: ${{ needs.prepare.outputs.extra }}
     secrets: inherit
 
-  # ---------- 套餐 3：lede 6.12 + 纯净版 ----------
+  # ---------- 套餐 3：lede 6.12 纯净版 ----------
   build-lede-612-minimal:
     needs: prepare
     if: ${{ needs.prepare.outputs.profile_key == 'lede-612-minimal' }}
@@ -145,7 +145,7 @@ jobs:
       extra_plugins: ${{ needs.prepare.outputs.extra }}
     secrets: inherit
 
-  # ---------- 套餐 4：ImmortalWrt 24.10.5 (内核6.6) + 六插件 ----------
+  # ---------- 套餐 4：ImmortalWrt 24.10.5 全功能版（插件钉旧版2026-02） ----------
   build-immortalwrt-24105:
     needs: prepare
     if: ${{ needs.prepare.outputs.profile_key == 'immortalwrt-24105' }}

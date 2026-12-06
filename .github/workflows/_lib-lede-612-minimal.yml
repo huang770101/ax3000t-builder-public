@@ -415,7 +415,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: lean-min612nmbm-build-${{ github.run_number }}
-          name: "AX3000T - lede固件 - ${{ env.BUILD_DATE }}"
+          name: "AX3000T - lede纯净版(0件) - ${{ env.BUILD_DATE }}"
           body: |
             固件插件说明：
             - 无插件（纯净系统，仅基础功能，空间最大）
