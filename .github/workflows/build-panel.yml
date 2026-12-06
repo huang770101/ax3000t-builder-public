@@ -10,7 +10,7 @@ name: "AX3000T 编译面板（① 从这里开始：选套餐 + 勾插件 → �
 #
 # 守"不能编译错误"的四条设计：
 #   1. 内核随套餐自动固化：lede=6.12，ImmortalWrt 24.10.5=6.6（不开放选择）。
-#   2. 4 套餐编译主体 = 已验证成功的 4 套 workflow，逻辑一行未改。
+#   2. 5 套餐编译主体 = 已验证成功的 workflow（含 ② 精简版 build-lean-final），逻辑一行未改。
 #   3. 临时插件过三重闸门：白名单 + feeds 可用性 + 危险依赖，3 分钟内拦下。
 #   4. 临时插件直接并进正式固件（方案 A），与套餐一起发布。
 # ============================================================
@@ -25,6 +25,7 @@ on:
         default: "lede 6.12 全功能版（PassWall + DDNSTO/DDNS/UPnP/绑定/限速/负载均衡 + Argon/BBR/重启/ttyd）"
         options:
           - "lede 6.12 全功能版（PassWall + DDNSTO/DDNS/UPnP/绑定/限速/负载均衡 + Argon/BBR/重启/ttyd）"
+          - "lede 6.12 精简版（同②当前在用：PassWall+Argon+BBR+重启+ttyd+zram，仅6件）"
           - "lede 6.12 homeproxy 版（代理用 HomeProxy，其余5件）"
           - "lede 6.12 纯净版（零插件，空间最大）"
           - "ImmortalWrt 24.10.5 全功能版（插件清单同 lede 全功能版 · 钉旧版2026-02）"
@@ -97,6 +98,7 @@ jobs:
             *"HomeProxy"*|*"homeproxy"*) KEY="lede-612-homeproxy" ;;
             *"纯净版"*)                   KEY="lede-612-minimal" ;;
             *"ImmortalWrt"*)              KEY="immortalwrt-24105" ;;
+            *"精简版"*)                   KEY="lede-612-final" ;;
             *"PassWall"*)                 KEY="lede-612pw" ;;
             *) echo "!! 未知套餐: ${{ inputs.profile }}"; exit 1 ;;
           esac
@@ -127,7 +129,16 @@ jobs:
       extra_plugins: ${{ needs.prepare.outputs.extra }}
     secrets: inherit
 
-  # ---------- 套餐 2：lede 6.12 homeproxy 版 ----------
+  # ---------- 套餐 2：lede 6.12 精简版（=② 当前在用，PassWall 六件） ----------
+  build-lede-612-final:
+    needs: prepare
+    if: ${{ needs.prepare.outputs.profile_key == 'lede-612-final' }}
+    uses: ./.github/workflows/build-lean-final.yml
+    with:
+      extra_plugins: ${{ needs.prepare.outputs.extra }}
+    secrets: inherit
+
+  # ---------- 套餐 3：lede 6.12 homeproxy 版 ----------
   build-lede-612-homeproxy:
     needs: prepare
     if: ${{ needs.prepare.outputs.profile_key == 'lede-612-homeproxy' }}
@@ -136,7 +147,7 @@ jobs:
       extra_plugins: ${{ needs.prepare.outputs.extra }}
     secrets: inherit
 
-  # ---------- 套餐 3：lede 6.12 纯净版 ----------
+  # ---------- 套餐 4：lede 6.12 纯净版 ----------
   build-lede-612-minimal:
     needs: prepare
     if: ${{ needs.prepare.outputs.profile_key == 'lede-612-minimal' }}
@@ -145,7 +156,7 @@ jobs:
       extra_plugins: ${{ needs.prepare.outputs.extra }}
     secrets: inherit
 
-  # ---------- 套餐 4：ImmortalWrt 24.10.5 全功能版（插件钉旧版2026-02） ----------
+  # ---------- 套餐 5：ImmortalWrt 24.10.5 全功能版（插件钉旧版2026-02） ----------
   build-immortalwrt-24105:
     needs: prepare
     if: ${{ needs.prepare.outputs.profile_key == 'immortalwrt-24105' }}

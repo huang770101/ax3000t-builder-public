@@ -1,6 +1,13 @@
 name: ② 精简版·当前在用（PassWall+Argon+BBR+重启+ttyd+zram，仅6件 · 插件跟最新）
 
 on:
+  workflow_call:
+    inputs:
+      extra_plugins:
+        description: "临时增补插件（逗号分隔的包名，由面板传入；留空则用套餐原样配置）"
+        type: string
+        required: false
+        default: ""
   workflow_dispatch:
 
 permissions:
@@ -416,6 +423,75 @@ jobs:
           cat files/etc/opkg/distfeeds.conf
           echo "=== customfeeds.conf ==="
           cat files/etc/opkg/customfeeds.conf
+
+      - name: "PANEL GATE: extra plugins (whitelist + availability + no-danger)"
+        if: inputs.extra_plugins != ''
+        working-directory: openwrt
+        env:
+          EXTRA_PLUGINS: ${{ inputs.extra_plugins }}
+        run: |
+          python3 - <<'PYEOF'
+          import os, re, subprocess, sys
+          raw = os.environ.get('EXTRA_PLUGINS', '').strip()
+          pkgs = [p.strip() for p in raw.split(',') if p.strip()]
+          if not pkgs:
+              print('no extra plugins requested')
+              sys.exit(0)
+
+          # 1) 白名单：候选清单里才允许（A 方案：下拉勾选，杜绝拼错名/注入）
+          ALLOW = set((
+              "luci-app-ttyd ttyd luci-app-autoreboot kmod-tcp-bbr luci-theme-argon luci-app-argon-config "
+              "zram-swap kmod-zram luci-app-ddnsto ddnsto luci-app-ddns ddns-scripts ddns-scripts-services "
+              "ddns-scripts_aliyun ddns-scripts_dnspod luci-app-upnp miniupnpd-nftables luci-app-arpbind "
+              "luci-app-eqos luci-app-mwan3 mwan3 curl htop nano iperf3 tcpdump luci-app-banip banip"
+          ).split())
+          # 2) 危险依赖：出现即拒（反拉 xray/抢透明代理/内核模块冲突）
+          DANGER = re.compile(r'(xray|openclash|mihomo|clash|vssr|ssr-plus|passwall2|homeproxy|'
+                              r'turboacc|oaf|mosdns|smartdns|haproxy|hysteria|naiveproxy|'
+                              r'shadowsock|v2ray|simple-obfs|shadow-tls|dae|easytier|istore)', re.I)
+
+          for p in pkgs:
+              if p not in ALLOW:
+                  sys.exit('!! PANEL GATE: plugin not in candidate whitelist: ' + p)
+              if DANGER.search(p):
+                  sys.exit('!! PANEL GATE: dangerous/conflicting plugin rejected: ' + p)
+
+          # 3) 可用性：源码 feeds 里必须有 Makefile，否则 defconfig 会静默丢弃
+          missing = []
+          for p in pkgs:
+              r = subprocess.run(['bash', '-c',
+                  'find package/feeds package/lean -maxdepth 3 -path "*/%s/Makefile" -print -quit 2>/dev/null' % p],
+                  capture_output=True, text=True)
+              if not r.stdout.strip():
+                  missing.append(p)
+          if missing:
+              sys.exit('!! PANEL GATE: plugin Makefile not found in feeds (won\'t compile): ' + ', '.join(missing))
+
+          # 4) 注入：追加 =y 到 .config，重新 defconfig
+          with open('.config', 'a') as f:
+              f.write('\n# === PANEL extra plugins ===\n')
+              for p in pkgs:
+                  f.write('CONFIG_PACKAGE_%s=y\n' % p)
+          print('PANEL GATE: requested extra plugins =', ', '.join(pkgs))
+          r = subprocess.run(['make', 'defconfig'], capture_output=True, text=True)
+          if r.returncode != 0:
+              sys.exit('!! PANEL GATE: make defconfig failed after injection:\n' + r.stderr[-2000:])
+
+          # 5) 二次核对：请求的包必须真的变成 =y（依赖/符号不匹配会被 defconfig 丢）
+          cfg = open('.config').read()
+          dropped = [p for p in pkgs if ('CONFIG_PACKAGE_%s=y' % p) not in cfg]
+          if dropped:
+              sys.exit('!! PANEL GATE: defconfig dropped these plugins (dependency/symbol mismatch): ' + ', '.join(dropped))
+
+          # 6) 反拉核对：危险包不许因为依赖被拽进来
+          on = [m.group(1) for m in re.finditer(r'^CONFIG_PACKAGE_([^=]+)=y$', cfg, re.M)]
+          pulled = [x for x in on if DANGER.search(x)]
+          if pulled:
+              sys.exit('!! PANEL GATE: dangerous plugins pulled in as dependencies: ' + ', '.join(pulled[:20]))
+
+          print('PANEL GATE PASS: all extra plugins selected and no dangerous deps')
+          print('  extra plugin count:', len(pkgs))
+          PYEOF
 
       - name: Restore downloads cache
         uses: actions/cache/restore@v4
