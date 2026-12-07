@@ -1,4 +1,4 @@
-name: 实验线·6.18内核精简版(PassWall+Argon+BBR+重启+ttyd+zram，6件) - lede-618-final
+name: AX3000T-lede-6.18-passwall-argon-bbr-autoreboot-ttyd-zram
 
 on:
   workflow_call:

@@ -1,4 +1,4 @@
-name: ② 精简版·当前在用（PassWall+Argon+BBR+重启+ttyd+zram，仅6件 · 插件跟最新）
+name: AX3000T-lede-6.12-passwall-argon-bbr-autoreboot-ttyd-zram
 
 on:
   workflow_call:

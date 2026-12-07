@@ -10,7 +10,7 @@ name: "AX3000T 编译面板（① 从这里开始：选套餐 + 勾插件 → �
 #
 # 守"不能编译错误"的四条设计：
 #   1. 内核随套餐自动固化：lede=6.12，ImmortalWrt 24.10.5=6.6（不开放选择）。
-#   2. 5 套餐编译主体 = 已验证成功的 workflow（含 ② 精简版 build-lean-final），逻辑一行未改。
+#   2. 5 套餐编译主体 = 已验证成功的 workflow（含精简版 AX3000T-lede-6.12-passwall-argon-bbr-autoreboot-ttyd-zram），逻辑一行未改。
 #   3. 临时插件过三重闸门：白名单 + feeds 可用性 + 危险依赖，3 分钟内拦下。
 #   4. 临时插件直接并进正式固件（方案 A），与套餐一起发布。
 # ============================================================
@@ -133,7 +133,7 @@ jobs:
   build-lede-612-final:
     needs: prepare
     if: ${{ needs.prepare.outputs.profile_key == 'lede-612-final' }}
-    uses: ./.github/workflows/build-lean-final.yml
+    uses: ./.github/workflows/AX3000T-lede-6.12-passwall-argon-bbr-autoreboot-ttyd-zram.yml
     with:
       extra_plugins: ${{ needs.prepare.outputs.extra }}
     secrets: inherit
