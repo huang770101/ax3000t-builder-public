@@ -581,7 +581,7 @@ jobs:
 
       - name: Collect output
         run: |
-          STAMP=$(date +%Y%m%d-%H%M)
+          STAMP=$(date +%Y%m%d)
           # Release 标题用北京时间编译当天（runner 默认是 UTC，会差一天）
           BUILD_DATE=$(TZ=Asia/Shanghai date +%Y-%m-%d)
           echo "BUILD_DATE=$BUILD_DATE" >> "$GITHUB_ENV"
@@ -589,7 +589,7 @@ jobs:
           SYSUP=$(find openwrt/bin/targets/mediatek/filogic -maxdepth 1 -name '*squashfs-sysupgrade.bin' -print -quit)
           test -n "$SYSUP" || { echo "!! no squashfs-sysupgrade.bin found"; exit 1; }
           mkdir -p out
-          cp "$SYSUP" "out/AX3000T-lede-6.18-${BUILD_DATE}-(passwall-argon-bbr-autoreboot-ttyd-zram).bin"
+          cp "$SYSUP" "out/${STAMP}-6.18-${SYSUP##*/}"
           ls -lh out/
           test -n "$(find out -maxdepth 1 -type f -print -quit)" || { echo "!! no firmware in out/, abort"; exit 1; }
           echo "=== ONLY squashfs-sysupgrade.bin will be published (主人要求精简发布) ==="
@@ -606,7 +606,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: lean-618final-${{ github.run_id }}
-          name: "AX3000T-lede-6.18-${{ env.BUILD_DATE }}-(passwall-argon-bbr-autoreboot-ttyd-zram)"
+          name: "AX3000T-lede-6.18-${{ env.BUILD_DATE }}"
           body: |
             固件插件说明：
             - PassWall          （luci-app-passwall）
