@@ -599,12 +599,13 @@ jobs:
       - name: Collect output
         run: |
           STAMP=$(date +%Y%m%d-%H%M)
-          echo "BUILD_DATE=$(TZ=Asia/Shanghai date +%Y-%m-%d)" >> "$GITHUB_ENV"
+          BUILD_DATE=$(TZ=Asia/Shanghai date +%Y-%m-%d)
+          echo "BUILD_DATE=$BUILD_DATE" >> "$GITHUB_ENV"
           # 主人 2026-12-05 要求：Release 只发一个能直接刷机的 sysupgrade 固件，其余产物一律不发布
           SYSUP=$(find openwrt/bin/targets/mediatek/filogic -maxdepth 1 -name '*squashfs-sysupgrade.bin' -print -quit)
           test -n "$SYSUP" || { echo "!! no squashfs-sysupgrade.bin found"; exit 1; }
           mkdir -p out
-          cp "$SYSUP" "out/${STAMP}-LEAN612PW-${SYSUP##*/}"
+          cp "$SYSUP" "out/AX3000T-lede-6.12-${BUILD_DATE}-(passwall-ddnsto-ddns-upnp-arpbind-eqos-mwan3-argon-bbr-autoreboot-ttyd).bin"
           ls -lh out/
           test -n "$(find out -maxdepth 1 -type f -print -quit)" || { echo "!! no firmware in out/, abort"; exit 1; }
           echo "=== ONLY squashfs-sysupgrade.bin will be published (主人要求精简发布) ==="
@@ -621,7 +622,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: lean-612pw-${{ github.run_id }}
-          name: "AX3000T - lede全功能版(11件) - ${{ env.BUILD_DATE }}"
+          name: "AX3000T-lede-6.12-${{ env.BUILD_DATE }}-(passwall-ddnsto-ddns-upnp-arpbind-eqos-mwan3-argon-bbr-autoreboot-ttyd)"
           body: |
             固件插件说明：
             - PassWall        （luci-app-passwall）
