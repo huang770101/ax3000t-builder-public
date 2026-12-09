@@ -324,6 +324,33 @@ jobs:
               print('anchor not found (upstream likely fixed), skip')
           PYEOF
 
+      - name: "Upgrade golang 1.23.12 -> 1.25.6 (geoview 0.2.9 needs Go >=1.25)"
+        working-directory: openwrt
+        run: |
+          set -e
+          GDIR=feeds/packages/lang/golang
+          BASE=https://raw.githubusercontent.com/openwrt/packages/dbaeeb38d3df/lang/golang
+          echo "=== golang before ==="
+          grep -E 'GO_VERSION_MAJOR_MINOR|GO_VERSION_PATCH' "$GDIR/golang/Makefile" | head -2 || true
+          # 幂等：已是 1.25 则跳过
+          if grep -q 'GO_VERSION_MAJOR_MINOR:=1.25' "$GDIR/golang/Makefile"; then
+            echo "already golang 1.25, skip"; exit 0
+          fi
+          # 整份替换 6 个文件为官方 1.25.6（固定 commit，内容/hash 全来自官方，不手写）
+          for f in golang/Makefile golang-build.sh golang-compiler.mk \
+                   golang-host-build.mk golang-package.mk golang-values.mk; do
+            curl -fsSL --retry 3 "$BASE/$f" -o "$GDIR/$f"
+            echo "  fetched $f"
+          done
+          # 清旧版 golang host 戳记，确保用 1.25 重建（toolchain cache 可能是 1.23 的）
+          find staging_dir/host/stamps -maxdepth 2 -iname '*golang*' -delete 2>/dev/null || true
+          rm -rf build_dir/host/go-1.23* 2>/dev/null || true
+          echo "=== golang after ==="
+          grep -E 'GO_VERSION_MAJOR_MINOR|GO_VERSION_PATCH|PKG_HASH' "$GDIR/golang/Makefile" | head -3
+          grep -q 'GO_VERSION_MAJOR_MINOR:=1.25' "$GDIR/golang/Makefile" || { echo "!! golang upgrade failed"; exit 1; }
+          grep -q 'GO_VERSION_PATCH:=6' "$GDIR/golang/Makefile" || { echo "!! patch version mismatch"; exit 1; }
+          echo "OK golang upgraded to 1.25.6"
+
       - name: Compile
         working-directory: openwrt
         run: |
