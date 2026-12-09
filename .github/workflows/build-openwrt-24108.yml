@@ -78,7 +78,11 @@ jobs:
           git clone --depth 1 -b openwrt-24.10 https://github.com/immortalwrt/luci.git /tmp/iw-luci
           test -f /tmp/iw-luci/applications/luci-app-autoreboot/Makefile || { echo "!! autoreboot source missing"; exit 1; }
           cp -a /tmp/iw-luci/applications/luci-app-autoreboot feeds/luci/applications/luci-app-autoreboot
-          ./scripts/feeds install luci-app-autoreboot
+          # feeds install 只认 feeds/luci/Packages 索引里登记的包；手工拷进来的目录不在索引里，
+          # 所以 install 不会给它建软链（Run#1 就是栽在这：autoreboot not linked into package/）。
+          # 直接建软链到 package/feeds/luci/——buildroot 按 package/ 下的 Makefile 扫描，不依赖索引。
+          mkdir -p package/feeds/luci
+          ln -sfn "$(pwd)/feeds/luci/applications/luci-app-autoreboot" package/feeds/luci/luci-app-autoreboot
           test -f package/feeds/luci/luci-app-autoreboot/Makefile || { echo "!! autoreboot not linked into package/"; exit 1; }
           echo "  OK autoreboot injected from immortalwrt/luci openwrt-24.10"
           rm -rf /tmp/iw-luci
