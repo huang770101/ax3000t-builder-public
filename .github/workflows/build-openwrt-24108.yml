@@ -95,23 +95,15 @@ jobs:
           echo "  OK autoreboot injected from immortalwrt/luci openwrt-24.10"
           rm -rf /tmp/iw-luci
 
-          # ---- 可用性闸门：4 插件 + 依赖包必须都能被 buildroot 找到 ----
-          for p in sing-box geoview chinadns-ng; do
-            test -f "package/feeds/passwall_packages/$p/Makefile" || \
-            test -f "package/feeds/packages/$p/Makefile" || {
-              echo "!! $p package missing from feeds"; find package/feeds -path "*/$p/Makefile" 2>/dev/null; exit 1; }
-            echo "  OK $p"
-          done
-          # passwall/autoreboot 用上面已建的规范软链（外部 feed 软链路径不稳定，别靠 find 猜）
-          test -f package/feeds/passwall_luci/luci-app-passwall/Makefile || { echo "!! luci-app-passwall link missing"; exit 1; }
-          echo "  OK luci-app-passwall -> package/feeds/passwall_luci/luci-app-passwall"
-          for p in luci-app-ttyd zram-swap; do
-            found=$(find package -path "*/$p/Makefile" -print -quit 2>/dev/null)
-            test -n "$found" || { echo "!! $p missing"; exit 1; }
-            echo "  OK $p -> $found"
-          done
-          grep -q 'define KernelPackage/zram' package/kernel/linux/modules/other.mk || { echo "!! kmod-zram missing"; exit 1; }
-          echo "  OK kmod-zram (kernel core)"
+          # ---- 可用性闸门：只验证手工注入的两个包（passwall/autoreboot）。
+          # 标准源包（sing-box/geoview/chinadns-ng/ttyd/zram）能不能用，交给下一步
+          # make defconfig + grep CONFIG_PACKAGE_xxx=y 权威判断——不要在 feeds 步骤
+          # 靠 find 猜软链路径（feeds install 的软链布局因 feed 结构而异，Run#2/#3 连续误报）。----
+          test -f feeds/passwall_luci/luci-app-passwall/Makefile || { echo "!! passwall source missing"; exit 1; }
+          test -f package/feeds/passwall_luci/luci-app-passwall/Makefile || { echo "!! passwall link missing"; exit 1; }
+          echo "  OK luci-app-passwall (source + link)"
+          test -f package/feeds/luci/luci-app-autoreboot/Makefile || { echo "!! autoreboot link missing"; exit 1; }
+          echo "  OK luci-app-autoreboot (link)"
 
       - name: "Load config + strict gate"
         working-directory: openwrt
