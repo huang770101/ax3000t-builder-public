@@ -71,6 +71,14 @@ jobs:
           test -f "$PW_MK" || { echo "!! passwall Makefile missing"; find feeds -path '*luci-app-passwall/Makefile' 2>/dev/null; exit 1; }
           sed -i -E 's/^([[:space:]]*)default y([[:space:]]+if .*)?$/\1default n/' "$PW_MK"
           echo "  passwall Makefile: $PW_MK"
+          # openwrt-passwall 仓库根本身就是一个包，feeds install 建的软链路径不标准，
+          # find package -path "*/luci-app-passwall/Makefile" 可能找不到（Run#2 栽在这）。
+          # 显式建规范软链，确保 buildroot/defconfig 认得 CONFIG_PACKAGE_luci-app-passwall。
+          PW_SRC=$(dirname "$PW_MK")
+          mkdir -p package/feeds/passwall_luci
+          ln -sfn "$(pwd)/$PW_SRC" package/feeds/passwall_luci/luci-app-passwall
+          test -f package/feeds/passwall_luci/luci-app-passwall/Makefile || { echo "!! passwall link missing"; exit 1; }
+          echo "  OK passwall linked -> package/feeds/passwall_luci/luci-app-passwall"
 
           # ---- 注入定时重启 luci-app-autoreboot（官方源无此包）----
           # 从同代 immortalwrt/luci openwrt-24.10 分支只取这一个纯 LuCI 应用，
@@ -94,7 +102,10 @@ jobs:
               echo "!! $p package missing from feeds"; find package/feeds -path "*/$p/Makefile" 2>/dev/null; exit 1; }
             echo "  OK $p"
           done
-          for p in luci-app-passwall luci-app-autoreboot luci-app-ttyd zram-swap; do
+          # passwall/autoreboot 用上面已建的规范软链（外部 feed 软链路径不稳定，别靠 find 猜）
+          test -f package/feeds/passwall_luci/luci-app-passwall/Makefile || { echo "!! luci-app-passwall link missing"; exit 1; }
+          echo "  OK luci-app-passwall -> package/feeds/passwall_luci/luci-app-passwall"
+          for p in luci-app-ttyd zram-swap; do
             found=$(find package -path "*/$p/Makefile" -print -quit 2>/dev/null)
             test -n "$found" || { echo "!! $p missing"; exit 1; }
             echo "  OK $p -> $found"
