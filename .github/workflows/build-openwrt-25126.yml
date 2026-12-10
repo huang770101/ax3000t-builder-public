@@ -1,0 +1,389 @@
+name: ⑤ OpenWrt 官方 25.12.6（内核6.12 · apk · 4插件 PassWall/定时重启/ttyd/zram · dllkids源）
+
+# OpenWrt 官方稳定维护版 v25.12.6（kernel 6.12 + apk）。
+# 主人 2026-12-10 定：只要 4 个插件，去掉 Argon 和 BBR；自定义源用 dllkids apk 新站。
+# 官方源不带 passwall/autoreboot，故：
+#   - passwall      → 外部 feed Openwrt-Passwall (main)，跟最新版，sing-box + geoview
+#   - 定时重启      → 单独注入 immortalwrt/luci openwrt-25.12 同代包（纯 LuCI）
+#   - ttyd / zram   → 官方源自带
+# Go 原生 1.26.11（GO_DEFAULT_VERSION:=1.26）→ sing-box 1.14.8 要 Go1.26，直接满足，无需升级工具链。
+# 设备 xiaomi_mi-router-ax3000t（stock 原厂 U-Boot，112MB 大分区）→ squashfs-sysupgrade.bin。
+# 缓存 key 用 owdl2512-/owtc2512- 前缀，与 24.10.8（opkg/6.6）隔离，防串味。
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  REPO_URL: https://github.com/openwrt/openwrt
+  REPO_BRANCH: v25.12.6
+  DEVICE: xiaomi_mi-router-ax3000t
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 360
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/.ghcup /usr/local/go \
+            /usr/local/go /usr/local/share/powershell
+          sudo docker image prune -af >/dev/null 2>&1 || true
+          df -h /
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get -y install build-essential clang flex bison g++ gawk gcc gettext git \
+            libncurses-dev libssl-dev libelf-dev make python3 python-is-python3 rsync unzip \
+            zlib1g-dev file swig wget curl zstd
+
+      - name: "Clone source (OpenWrt official v25.12.6, kernel 6.12)"
+        run: |
+          git clone --depth 1 -b $REPO_BRANCH $REPO_URL openwrt
+          cd openwrt
+          echo "=== source identity (OpenWrt official) ==="
+          git log -1 --format="commit: %h %ad %s" --date=short
+          grep -m1 'KERNEL_PATCHVER' target/linux/mediatek/Makefile
+
+      - name: "Init feeds (official + external passwall; inject autoreboot)"
+        working-directory: openwrt
+        run: |
+          # 官方 feeds.conf.default 已是 4 条，全部 ^sha 钉死，无 video 源。
+          # 顶部注入 PassWall 官方独立 feed（main 不钉 sha，跟最新版，主人 12-05 纪律）。
+          sed -i '1i src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git;main' feeds.conf.default
+          sed -i '2i src-git passwall_luci https://github.com/Openwrt-Passwall/openwrt-passwall.git;main' feeds.conf.default
+          echo "=== active feeds ==="
+          grep '^src-git' feeds.conf.default
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+          # passwall Makefile 里多个代理内核 default y if aarch64/arm/...（Xray/Haproxy/SS-Rust ...）
+          # defconfig 会把它们全打开。统一改 default n，只靠 config 显式开 SingBox + Geoview。
+          PW_MK="feeds/passwall_luci/luci-app-passwall/Makefile"
+          test -f "$PW_MK" || PW_MK="feeds/passwall_luci/applications/luci-app-passwall/Makefile"
+          test -f "$PW_MK" || { echo "!! passwall Makefile missing"; find feeds -path '*luci-app-passwall/Makefile' 2>/dev/null; exit 1; }
+          sed -i -E 's/^([[:space:]]*)default y([[:space:]]+if .*)?$/\1default n/' "$PW_MK"
+          echo "  passwall Makefile: $PW_MK"
+          # openwrt-passwall 仓库根本身就是一个包，feeds install 建的软链路径不标准，
+          # 显式建规范软链，确保 buildroot/defconfig 认得 CONFIG_PACKAGE_luci-app-passwall。
+          PW_SRC=$(dirname "$PW_MK")
+          mkdir -p package/feeds/passwall_luci
+          ln -sfn "$(pwd)/$PW_SRC" package/feeds/passwall_luci/luci-app-passwall
+          test -f package/feeds/passwall_luci/luci-app-passwall/Makefile || { echo "!! passwall link missing"; exit 1; }
+          echo "  OK passwall linked -> package/feeds/passwall_luci/luci-app-passwall"
+
+          # ---- 注入定时重启 luci-app-autoreboot（官方源无此包）----
+          # 从同代 immortalwrt/luci openwrt-25.12 分支只取这一个纯 LuCI 应用。
+          git clone --depth 1 -b openwrt-25.12 https://github.com/immortalwrt/luci.git /tmp/iw-luci
+          test -f /tmp/iw-luci/applications/luci-app-autoreboot/Makefile || { echo "!! autoreboot source missing"; exit 1; }
+          cp -a /tmp/iw-luci/applications/luci-app-autoreboot feeds/luci/applications/luci-app-autoreboot
+          # feeds install 只认 Packages 索引登记的包；手工拷进来的目录不在索引，install 不会建软链。
+          # 直接建软链到 package/feeds/luci/，buildroot 按 package/ 下 Makefile 扫描。
+          mkdir -p package/feeds/luci
+          ln -sfn "$(pwd)/feeds/luci/applications/luci-app-autoreboot" package/feeds/luci/luci-app-autoreboot
+          test -f package/feeds/luci/luci-app-autoreboot/Makefile || { echo "!! autoreboot not linked into package/"; exit 1; }
+          echo "  OK autoreboot injected from immortalwrt/luci openwrt-25.12"
+          rm -rf /tmp/iw-luci
+
+          # ---- 可用性闸门：只验证手工注入的两个包（passwall/autoreboot）。
+          # 标准源包交给 make defconfig + grep CONFIG_PACKAGE_xxx=y 权威判断。----
+          test -f feeds/passwall_luci/luci-app-passwall/Makefile || { echo "!! passwall source missing"; exit 1; }
+          test -f package/feeds/passwall_luci/luci-app-passwall/Makefile || { echo "!! passwall link missing"; exit 1; }
+          echo "  OK luci-app-passwall (source + link)"
+          test -f package/feeds/luci/luci-app-autoreboot/Makefile || { echo "!! autoreboot link missing"; exit 1; }
+          echo "  OK luci-app-autoreboot (link)"
+
+      - name: "Load config + strict gate"
+        working-directory: openwrt
+        run: |
+          cp ../config/ax3000t-openwrt-25126.config .config
+          make defconfig
+          grep -q "DEVICE_${DEVICE}=y" .config || { echo "!! device not selected"; exit 1; }
+          grep -q '^CONFIG_USE_APK=y$' .config || { echo "!! USE_APK not y"; exit 1; }
+          echo "  OK device + apk"
+
+          echo "=== required packages (must all be present) ==="
+          for p in luci-app-passwall sing-box geoview chinadns-ng \
+                   firewall4 kmod-nft-socket kmod-nft-tproxy kmod-nft-nat \
+                   luci-app-autoreboot luci-app-ttyd zram-swap kmod-zram; do
+            grep -q "CONFIG_PACKAGE_${p}=y" .config || { echo "!! required package missing: $p"; grep -E "CONFIG_PACKAGE_${p}" .config || true; exit 1; }
+            echo "  OK  $p"
+          done
+
+          echo "=== passwall core selection (must be exactly sing-box + geoview) ==="
+          grep -q '^CONFIG_PACKAGE_luci-app-passwall_INCLUDE_SingBox=y$' .config || { echo "!! SingBox switch missing"; exit 1; }
+          grep -q '^CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Geoview=y$' .config || { echo "!! Geoview switch missing"; exit 1; }
+          echo "  OK  sing-box + geoview"
+
+          echo "=== forbidden plugins must be ABSENT (主人 12-10: no Argon / no BBR) ==="
+          if grep -qE '^CONFIG_PACKAGE_(luci-theme-argon|luci-app-argon-config|kmod-tcp-bbr|luci-app-turboacc|luci-app-homeproxy|luci-app-passwall2|xray-core|xray-plugin|v2ray-plugin|smartdns|mosdns|luci-app-mosdns|luci-app-openclash|luci-app-mihomo|luci-app-vssr|luci-app-ssr-plus|luci-app-alist|luci-app-adguardhome|luci-app-ddns-go|luci-app-frpc|luci-app-frps|vlmcsd)=y' .config; then
+            echo "!! forbidden plugin sneaked in:"
+            grep -E '^CONFIG_PACKAGE_(luci-theme-argon|luci-app-argon-config|kmod-tcp-bbr|luci-app-turboacc|luci-app-homeproxy|luci-app-passwall2|xray-core|xray-plugin|v2ray-plugin|smartdns|mosdns|luci-app-mosdns|luci-app-openclash|luci-app-mihomo|luci-app-vssr|luci-app-ssr-plus|luci-app-alist|luci-app-adguardhome|luci-app-ddns-go|luci-app-frpc|luci-app-frps|vlmcsd)=y' .config
+            exit 1
+          fi
+          echo "  OK  no Argon / no BBR / no other forbidden plugins"
+
+          echo "=== FULL selected package list ==="
+          grep -E '^CONFIG_PACKAGE_.*=y$' .config | sed 's/^CONFIG_PACKAGE_//; s/=y$//' | sort
+          echo "=== total = $(grep -cE '^CONFIG_PACKAGE_.*=y$' .config) ==="
+
+      - name: "Generate files (zram / network / root+wifi / dllkids apk source)"
+        working-directory: openwrt
+        env:
+          ROOT_PASSWORD: ${{ secrets.ROOT_PASSWORD }}
+          WIFI_PASSWORD: ${{ secrets.WIFI_PASSWORD }}
+        run: |
+          test -n "$ROOT_PASSWORD" || { echo "!! ROOT_PASSWORD empty"; exit 1; }
+          test -n "$WIFI_PASSWORD" || { echo "!! WIFI_PASSWORD empty"; exit 1; }
+          mkdir -p files/etc/init.d files/etc/rc.d files/etc/uci-defaults
+
+          # zram 受控启动：96MB 池 + swappiness=15，算法优先 lz4、失败 fallback 内核默认。
+          cat > files/etc/init.d/zram <<'EOF'
+          #!/bin/sh /etc/rc.common
+          START=15
+          ZRAM_DEV=/dev/zram0
+          ZRAM_SIZE_MB=96
+          start() {
+              [ -e /proc/swaps ] || { logger -t zram "no swap support"; return 1; }
+              grep -q zram /proc/swaps && { logger -t zram "already on"; return 0; }
+              [ -e "$ZRAM_DEV" ] || { logger -t zram "device missing"; return 1; }
+              local algo="lz4"
+              grep -qw "$algo" /sys/block/zram0/comp_algorithm 2>/dev/null && echo "$algo" > /sys/block/zram0/comp_algorithm
+              echo $(( ZRAM_SIZE_MB * 1024 * 1024 )) > /sys/block/zram0/disksize
+              mkswap "$ZRAM_DEV" >/dev/null 2>&1
+              swapon -p 100 "$ZRAM_DEV" >/dev/null 2>&1
+              sysctl -w vm.swappiness=15 >/dev/null 2>&1
+              logger -t zram "started: ${ZRAM_SIZE_MB}MB swap, swappiness=15"
+          }
+          stop() {
+              swapoff "$ZRAM_DEV" >/dev/null 2>&1
+              echo 1 > /sys/block/zram0/reset 2>/dev/null
+          }
+          EOF
+          chmod +x files/etc/init.d/zram
+          ln -sf ../init.d/zram files/etc/rc.d/S15zram
+
+          cat > files/etc/uci-defaults/99-zram-enable <<'EOF'
+          #!/bin/sh
+          /etc/init.d/zram enable >/dev/null 2>&1
+          exit 0
+          EOF
+          chmod +x files/etc/uci-defaults/99-zram-enable
+
+          cat > files/etc/uci-defaults/99-root-pass <<EOF
+          #!/bin/sh
+          printf '%s\n%s\n' '${ROOT_PASSWORD}' '${ROOT_PASSWORD}' | passwd root
+          exit 0
+          EOF
+          chmod +x files/etc/uci-defaults/99-root-pass
+
+          cat > files/etc/uci-defaults/99-wifi-setup <<EOF
+          #!/bin/sh
+          for r in radio0 radio1; do
+              uci -q set wireless.\$r.disabled='0'
+              uci -q set wireless.default_\$r.encryption='psk2'
+              uci -q set wireless.default_\$r.key='${WIFI_PASSWORD}'
+          done
+          uci -q commit wireless
+          exit 0
+          EOF
+          chmod +x files/etc/uci-defaults/99-wifi-setup
+
+          # ---- dllkids apk 自定义源（主人 12-10 指定：用推荐的新站）----
+          # apk 体系：公钥放 /etc/apk/keys/*.pub.pem，源放 /etc/apk/repositories.d/customfeeds.list
+          # 官方 distfeeds.list 由源码自动生成，不覆盖。
+          mkdir -p files/etc/apk/keys files/etc/apk/repositories.d
+          cat > files/etc/apk/keys/dllkids-feed.pub.pem <<'EOF'
+          -----BEGIN PUBLIC KEY-----
+          MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEwTKjlQgSu4H+uwQt5PlHsFsxMehB
+          JVXQOIgHzb6TOgvxY6nhY+e9SDWguPidN9V1o/6INgP/KT+yNvZo6ArTtg==
+          -----END PUBLIC KEY-----
+          EOF
+          cat > files/etc/apk/repositories.d/customfeeds.list <<'EOF'
+          https://down.dllkids.xyz/openwrt-feed/25.12/aarch64_cortex-a53
+          EOF
+          echo "=== apk custom source ==="
+          cat files/etc/apk/keys/dllkids-feed.pub.pem
+          cat files/etc/apk/repositories.d/customfeeds.list
+
+          echo "=== files tree ==="
+          find files -type f -o -type l | sort
+
+      - name: "PANEL: load runtime parameters (LAN IP / SSID from secrets)"
+        working-directory: openwrt
+        env:
+          FW_WIFI_SSID: ${{ secrets.WIFI_SSID }}
+          FW_LAN_IP: ${{ secrets.LAN_IP }}
+        run: |
+          test -n "$FW_WIFI_SSID" || { echo "!! FW_WIFI_SSID empty"; exit 1; }
+          test -n "$FW_LAN_IP" || { echo "!! FW_LAN_IP empty"; exit 1; }
+          python3 - <<'PYEOF'
+          import os
+          d = 'files/etc/uci-defaults'
+          os.makedirs(d, exist_ok=True)
+          ip = os.environ['FW_LAN_IP']
+          ssid = os.environ['FW_WIFI_SSID']
+          def sq(s):
+              return "'" + s.replace("'", "'\"'\"'") + "'"
+          open(d + '/zz9-lan-ip', 'w').write(
+              '#!/bin/sh\nuci -q set network.lan.ipaddr=' + sq(ip) + '\n'
+              'uci -q commit network\nexit 0\n')
+          open(d + '/zz9-wifi-ssid', 'w').write(
+              '#!/bin/sh\nfor r in radio0 radio1; do\n'
+              '    uci -q set wireless.$r.disabled=\'0\'\n'
+              '    uci -q set wireless.default_$r.ssid=' + sq(ssid) + '\n'
+              'done\nuci -q commit wireless\nexit 0\n')
+          for f in ['zz9-lan-ip', 'zz9-wifi-ssid']:
+              os.chmod(d + '/' + f, 0o755)
+          print('runtime parameters loaded')
+          PYEOF
+
+      - name: Restore downloads cache
+        uses: actions/cache/restore@v4
+        with:
+          path: openwrt/dl
+          key: owdl2512-${{ github.run_id }}
+          restore-keys: |
+            owdl2512-
+
+      - name: Download sources
+        working-directory: openwrt
+        run: |
+          make download -j16
+          find dl -size -1kc -delete || true
+          make download -j16
+
+      - name: Save downloads cache
+        if: always()
+        uses: actions/cache/save@v4
+        with:
+          path: openwrt/dl
+          key: owdl2512-${{ github.run_id }}
+
+      - name: Restore toolchain cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            openwrt/staging_dir
+            openwrt/toolchain
+          key: owtc2512-${{ github.run_id }}
+          restore-keys: |
+            owtc2512-
+
+      - name: "Fix mac80211 Werror (if anchor present)"
+        working-directory: openwrt
+        run: |
+          python3 - <<'PYEOF'
+          p = 'package/kernel/mac80211/Makefile'
+          s = open(p).read()
+          old = 'EXTRA_CFLAGS="-I$(PKG_BUILD_DIR)/include $(IREMAP_CFLAGS) $(C_DEFINES)"'
+          new = 'EXTRA_CFLAGS="-I$(PKG_BUILD_DIR)/include $(IREMAP_CFLAGS) $(C_DEFINES) -Wno-error=incompatible-pointer-types"'
+          if old in s:
+              open(p,'w').write(s.replace(old,new,1)); print('patched mac80211 Wno-error')
+          elif 'Wno-error=incompatible-pointer-types' in s:
+              print('already patched')
+          else:
+              print('anchor not found, skip (upstream may be fine)')
+          PYEOF
+
+      - name: "Fix stale musl patch (idempotent, if present)"
+        working-directory: openwrt
+        run: |
+          P=toolchain/musl/patches/610-add-renameat2-linux-syscall-wrapper.patch
+          if [ -f "$P" ]; then rm -f "$P"; echo "removed stale musl patch"; else echo "absent, skip"; fi
+
+      - name: "Verify golang >= 1.26 (native, no upgrade needed)"
+        working-directory: openwrt
+        run: |
+          echo "=== golang default version ==="
+          grep 'GO_DEFAULT_VERSION' feeds/packages/lang/golang/golang-values.mk | head -1
+          V=$(grep 'GO_DEFAULT_VERSION:=' feeds/packages/lang/golang/golang-values.mk | head -1 | sed 's/.*:=//')
+          echo "GO_DEFAULT_VERSION=$V"
+          case "$V" in 1.2[6-9]|1.[3-9]*) echo "OK golang $V >= 1.26";; *) echo "!! golang $V < 1.26, may fail sing-box 1.14.8"; exit 1;; esac
+
+      - name: Compile
+        working-directory: openwrt
+        run: |
+          make -j$(nproc) || {
+            echo "parallel failed, retry once"
+            make -j$(nproc) || {
+              echo "still failed, single-thread log"
+              make -j1 V=s > ../build.log 2>&1 || true
+              tail -n 120 ../build.log
+              exit 1
+            }
+          }
+          echo "=== final kernel ==="
+          grep -m1 'KERNEL_PATCHVER' target/linux/mediatek/Makefile
+          df -h /
+
+      - name: Save toolchain cache
+        if: success()
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            openwrt/staging_dir
+            openwrt/toolchain
+          key: owtc2512-${{ github.run_id }}
+
+      - name: Upload build log on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: openwrt-25126-build-log-${{ github.run_number }}
+          path: |
+            build.log
+            openwrt/logs/**
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Collect output
+        run: |
+          STAMP=$(date +%Y%m%d)
+          BUILD_DATE=$(TZ=Asia/Shanghai date +%Y-%m-%d)
+          echo "BUILD_DATE=$BUILD_DATE" >> "$GITHUB_ENV"
+          echo "=== confirm kernel 6.12 (v25.12.6) ==="
+          grep -m1 'KERNEL_PATCHVER:=6.12' openwrt/target/linux/mediatek/Makefile || { echo '!! kernel not 6.12'; exit 1; }
+          # stock 目标出 squashfs-sysupgrade.bin（原厂 U-Boot 只认 .bin，不认 ubootmod 的 .itb）
+          SYSUP=$(find openwrt/bin/targets/mediatek/filogic -maxdepth 1 -name '*squashfs-sysupgrade.bin' -print -quit)
+          test -n "$SYSUP" || { echo "!! no squashfs-sysupgrade.bin found"; exit 1; }
+          mkdir -p out
+          cp "$SYSUP" "out/${STAMP}-6.12-${SYSUP##*/}"
+          ls -lh out/
+          test -n "$(find out -maxdepth 1 -type f -print -quit)" || { echo "!! empty out/"; exit 1; }
+          echo "=== only sysupgrade.bin published ==="
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ax3000t-openwrt-25126-${{ github.run_number }}
+          path: out/
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: openwrt-25126-${{ github.run_id }}
+          name: "AX3000T-openwrt-6.12-${{ env.BUILD_DATE }}"
+          body: |
+            固件插件说明：
+            - PassWall        （luci-app-passwall，sing-box + geoview）
+            - 定时重启        （luci-app-autoreboot）
+            - ttyd            （luci-app-ttyd）
+            - zram            （zram-swap，96MB 受控）
+
+            源码：OpenWrt 官方 v25.12.6，内核 6.12，包管理 apk。
+            自定义源：dllkids apk 新站（down.dllkids.xyz/openwrt-feed/25.12）。
+            说明：按主人 2026-12-10 要求，本版不含 Argon 主题与 BBR。
+          files: out/*
+          make_latest: true
+          fail_on_unmatched_files: true
