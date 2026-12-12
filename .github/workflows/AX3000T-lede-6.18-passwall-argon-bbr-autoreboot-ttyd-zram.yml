@@ -589,7 +589,9 @@ jobs:
           SYSUP=$(find openwrt/bin/targets/mediatek/filogic -maxdepth 1 -name '*squashfs-sysupgrade.bin' -print -quit)
           test -n "$SYSUP" || { echo "!! no squashfs-sysupgrade.bin found"; exit 1; }
           mkdir -p out
-          cp "$SYSUP" "out/${STAMP}-6.18-${SYSUP##*/}"
+          SYSNAME=$(basename "$SYSUP")
+          BODY="mediatek-filogic-${SYSNAME#*mediatek-filogic-}"
+          cp "$SYSUP" "out/${STAMP}-6.18-lede-${BODY}"
           ls -lh out/
           test -n "$(find out -maxdepth 1 -type f -print -quit)" || { echo "!! no firmware in out/, abort"; exit 1; }
           echo "=== ONLY squashfs-sysupgrade.bin will be published (主人要求精简发布) ==="
