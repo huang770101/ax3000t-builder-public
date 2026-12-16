@@ -483,6 +483,8 @@ jobs:
           PYEOF
 
       - name: Restore downloads cache
+        # 2026-12-16 断缓存：旧缓存串味导致编译失败，禁用缓存复用，强制全新编译
+        if: false
         uses: actions/cache/restore@v4
         with:
           path: openwrt/dl
@@ -500,13 +502,15 @@ jobs:
           make download -j16
 
       - name: Save downloads cache
-        if: always()
+        if: false
         uses: actions/cache/save@v4
         with:
           path: openwrt/dl
           key: lean618mosdns-dl-${{ github.run_id }}
 
       - name: Restore toolchain cache
+        # 2026-12-16 断缓存：禁用被污染的 lean618min 旧工具链缓存，强制全新编译
+        if: false
         uses: actions/cache/restore@v4
         with:
           path: |
@@ -548,8 +552,8 @@ jobs:
           df -h /
 
       - name: Save toolchain cache
-        # 2026-12-05 修复：编译失败时不得缓存半成品工具链（踩坑清单 4.2）
-        if: success()
+        # 2026-12-16 断缓存：不再保存工具链缓存，避免污染后续构建
+        if: false
         uses: actions/cache/save@v4
         with:
           path: |
