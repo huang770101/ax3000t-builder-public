@@ -60,6 +60,9 @@ jobs:
         working-directory: sdk
         run: |
           set -e
+          make defconfig > /tmp/defconfig.log 2>&1
+          echo "=== defconfig line for USE_APK ==="
+          grep -n 'CONFIG_USE_APK' .config || true
           sed -i -E "s/^CONFIG_USE_APK=y$/CONFIG_USE_APK=${{ matrix.use_apk }}/" .config
           echo 'CONFIG_PACKAGE_frpc=y' >> .config
           echo 'CONFIG_PACKAGE_luci-app-frpc=y' >> .config
