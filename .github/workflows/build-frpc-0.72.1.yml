@@ -11,10 +11,10 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: x86_64,             target: x86/64,           sdk: openwrt-sdk-25.12.0-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst,        fmt: apk, use_apk: y }
-          - { arch: x86_64,             target: x86/64,           sdk: openwrt-sdk-25.12.0-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst,        fmt: ipk, use_apk: n }
-          - { arch: aarch64_cortex-a53, target: mediatek/filogic, sdk: openwrt-sdk-25.12.0-mediatek-filogic_gcc-14.3.0_musl.Linux-x86_64.tar.zst, fmt: apk, use_apk: y }
-          - { arch: aarch64_cortex-a53, target: mediatek/filogic, sdk: openwrt-sdk-25.12.0-mediatek-filogic_gcc-14.3.0_musl.Linux-x86_64.tar.zst, fmt: ipk, use_apk: n }
+          - { arch: x86_64,             target: x86/64,           sdk: openwrt-sdk-25.12.0-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst,        fmt: apk, use_apk: y, mkflag: "CONFIG_USE_APK=y" }
+          - { arch: x86_64,             target: x86/64,           sdk: openwrt-sdk-25.12.0-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst,        fmt: ipk, use_apk: n, mkflag: "CONFIG_USE_APK=" }
+          - { arch: aarch64_cortex-a53, target: mediatek/filogic, sdk: openwrt-sdk-25.12.0-mediatek-filogic_gcc-14.3.0_musl.Linux-x86_64.tar.zst, fmt: apk, use_apk: y, mkflag: "CONFIG_USE_APK=y" }
+          - { arch: aarch64_cortex-a53, target: mediatek/filogic, sdk: openwrt-sdk-25.12.0-mediatek-filogic_gcc-14.3.0_musl.Linux-x86_64.tar.zst, fmt: ipk, use_apk: n, mkflag: "CONFIG_USE_APK=" }
     steps:
       - name: System deps
         run: |
@@ -67,14 +67,18 @@ jobs:
           echo 'CONFIG_PACKAGE_frpc=y' >> .config
           echo 'CONFIG_PACKAGE_luci-app-frpc=y' >> .config
           yes '' | make oldconfig > /tmp/oldconfig.log 2>&1 || true
+          # oldconfig 会把 USE_APK 恢复成 y; ipk 版必须让 $(CONFIG_USE_APK) 为空
+          if [ "${{ matrix.use_apk }}" = "n" ]; then
+            sed -i -E 's/^CONFIG_USE_APK=y$/# CONFIG_USE_APK is not set/' .config
+          fi
           echo "=== key config ==="
-          grep -E '^CONFIG_USE_APK|^CONFIG_PACKAGE_frpc=|^CONFIG_PACKAGE_luci-app-frpc=' .config
+          grep -E '^#? ?CONFIG_USE_APK|^CONFIG_PACKAGE_frpc=|^CONFIG_PACKAGE_luci-app-frpc=' .config
 
       - name: Compile frpc + luci-app-frpc
         working-directory: sdk
         run: |
           set -o pipefail
-          make -j$(nproc) package/frp/compile package/luci-app-frpc/compile 2>&1 | tee /tmp/build.log | tail -60
+          make -j$(nproc) "${{ matrix.mkflag }}" package/frp/compile package/luci-app-frpc/compile 2>&1 | tee /tmp/build.log | tail -60
 
       - name: Collect artifacts
         run: |
