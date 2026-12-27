@@ -80,11 +80,23 @@ jobs:
           set -o pipefail
           make -j$(nproc) "${{ matrix.mkflag }}" package/frp/compile package/luci-app-frpc/compile 2>&1 | tee /tmp/build.log | tail -60
 
-      - name: Collect artifacts
+      - name: Collect artifacts (core packages only)
         run: |
           set -e
           mkdir -p out
-          find sdk/bin/packages -type f \( -name '*.${{ matrix.fmt }}' \) -exec cp -v {} out/ \;
+          find sdk/bin/packages -type f \( \
+            -name 'frpc-*.${{ matrix.fmt }}' -o \
+            -name 'frps-*.${{ matrix.fmt }}' -o \
+            -name 'luci-app-frpc-*.${{ matrix.fmt }}' -o \
+            -name 'luci-i18n-frpc-zh-cn-*.${{ matrix.fmt }}' \
+          \) -exec cp -v {} out/ \;
+          # apk 文件名不带架构, 补架构后缀避免双架构合并 Release 时同名冲突
+          if [ "${{ matrix.fmt }}" = "apk" ]; then
+            for f in out/frpc-*.apk out/frps-*.apk; do
+              [ -e "$f" ] || continue
+              mv "$f" "${f%.apk}_${{ matrix.arch }}.apk"
+            done
+          fi
           echo "=== out/ ==="
           ls -lh out/
           test -n "$(find out -maxdepth 1 -type f -print -quit)" || { echo "NO ARTIFACTS"; exit 1; }
