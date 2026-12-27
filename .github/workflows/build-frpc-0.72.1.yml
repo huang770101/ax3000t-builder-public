@@ -1,4 +1,9 @@
-name: Build frpc 0.72.1 (x86_64 + ARM, apk + ipk)
+name: Build frpc (x86_64 apk only)
+
+# 2026-12-28 主人定的规矩：以后只编 APK 的主包(frpc)+UI包，其他(frs/ARM/ipk/luci)一律不编。
+# UI 包(luci-app-frpc=dllkids加强版)不在本流水线编译——它是静态文件，
+# 在家里本机用 apk mkpkg 照抄打包 + adbsign 签名（见 ~/ops/frpc-apk自编译与签名-SOP-20261228.md）。
+# 本流水线只负责：frpc 内核二进制，x86_64，apk 格式。
 
 on:
   workflow_dispatch:
@@ -7,23 +12,15 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { arch: x86_64,             target: x86/64,           sdk: openwrt-sdk-25.12.0-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst,        fmt: apk, use_apk: y, mkflag: "CONFIG_USE_APK=y" }
-          - { arch: x86_64,             target: x86/64,           sdk: openwrt-sdk-25.12.0-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst,        fmt: ipk, use_apk: n, mkflag: "CONFIG_USE_APK=" }
-          - { arch: aarch64_cortex-a53, target: mediatek/filogic, sdk: openwrt-sdk-25.12.0-mediatek-filogic_gcc-14.3.0_musl.Linux-x86_64.tar.zst, fmt: apk, use_apk: y, mkflag: "CONFIG_USE_APK=y" }
-          - { arch: aarch64_cortex-a53, target: mediatek/filogic, sdk: openwrt-sdk-25.12.0-mediatek-filogic_gcc-14.3.0_musl.Linux-x86_64.tar.zst, fmt: ipk, use_apk: n, mkflag: "CONFIG_USE_APK=" }
     steps:
       - name: System deps
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq zstd build-essential python3 curl wget git ca-certificates
 
-      - name: Download & extract OpenWrt 25.12.0 SDK (${{ matrix.arch }})
+      - name: Download & extract OpenWrt 25.12.0 SDK (x86-64)
         run: |
-          URL="https://downloads.openwrt.org/releases/25.12.0/targets/${{ matrix.target }}/${{ matrix.sdk }}"
+          URL="https://downloads.openwrt.org/releases/25.12.0/targets/x86/64/openwrt-sdk-25.12.0-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst"
           echo "SDK URL: $URL"
           curl -fsSL -o sdk.tar.zst "$URL"
           tar --zstd -xf sdk.tar.zst
@@ -37,66 +34,48 @@ jobs:
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: Override net/frp -> 0.72.1-r1, luci-app-frpc -> master
+      - name: Override net/frp -> packages master
         working-directory: sdk
         run: |
           set -e
-          # net/frp (0.72.1-r1) from packages master
           git clone --depth 1 --filter=blob:none --sparse https://github.com/openwrt/packages.git /tmp/ow-pkgs
           (cd /tmp/ow-pkgs && git sparse-checkout set net/frp)
           rm -rf feeds/packages/net/frp
           cp -a /tmp/ow-pkgs/net/frp feeds/packages/net/frp
           ./scripts/feeds install -f -p packages frpc
-          # luci-app-frpc (latest LuCI UI) from luci master
-          git clone --depth 1 --filter=blob:none --sparse https://github.com/openwrt/luci.git /tmp/ow-luci
-          (cd /tmp/ow-luci && git sparse-checkout set applications/luci-app-frpc)
-          rm -rf feeds/luci/applications/luci-app-frpc
-          cp -a /tmp/ow-luci/applications/luci-app-frpc feeds/luci/applications/luci-app-frpc
-          ./scripts/feeds install -f -p luci luci-app-frpc
           echo "=== frp version ==="
           grep -E 'PKG_VERSION|PKG_RELEASE' feeds/packages/net/frp/Makefile | head -4
 
-      - name: Configure (${{ matrix.fmt }})
+      - name: Configure (apk)
         working-directory: sdk
         run: |
           set -e
           make defconfig > /tmp/defconfig.log 2>&1
-          echo "=== defconfig line for USE_APK ==="
-          grep -n 'CONFIG_USE_APK' .config || true
-          sed -i -E "s/^CONFIG_USE_APK=y$/CONFIG_USE_APK=${{ matrix.use_apk }}/" .config
+          sed -i -E 's/^# CONFIG_USE_APK is not set$/CONFIG_USE_APK=y/' .config
+          grep -q '^CONFIG_USE_APK=y' .config || echo 'CONFIG_USE_APK=y' >> .config
           echo 'CONFIG_PACKAGE_frpc=y' >> .config
-          echo 'CONFIG_PACKAGE_luci-app-frpc=y' >> .config
           yes '' | make oldconfig > /tmp/oldconfig.log 2>&1 || true
-          # oldconfig 会把 USE_APK 恢复成 y; ipk 版必须让 $(CONFIG_USE_APK) 为空
-          if [ "${{ matrix.use_apk }}" = "n" ]; then
-            sed -i -E 's/^CONFIG_USE_APK=y$/# CONFIG_USE_APK is not set/' .config
-          fi
+          # oldconfig 可能恢复默认; 再钉一次 USE_APK=y
+          grep -q '^CONFIG_USE_APK=y' .config || sed -i '1a CONFIG_USE_APK=y' .config
           echo "=== key config ==="
-          grep -E '^#? ?CONFIG_USE_APK|^CONFIG_PACKAGE_frpc=|^CONFIG_PACKAGE_luci-app-frpc=' .config
+          grep -E '^CONFIG_USE_APK|^CONFIG_PACKAGE_frpc=|^CONFIG_PACKAGE_luci-app-frpc=' .config || true
 
-      - name: Compile frpc + luci-app-frpc
+      - name: Compile frpc only
         working-directory: sdk
         run: |
           set -o pipefail
-          make -j$(nproc) "${{ matrix.mkflag }}" package/frp/compile package/luci-app-frpc/compile 2>&1 | tee /tmp/build.log | tail -60
+          make -j$(nproc) package/frp/compile 2>&1 | tee /tmp/build.log | tail -60
 
-      - name: Collect artifacts (core packages only)
+      - name: Collect artifact (frpc apk, x86_64 only)
         run: |
           set -e
           mkdir -p out
-          find sdk/bin/packages -type f \( \
-            -name 'frpc-*.${{ matrix.fmt }}' -o \
-            -name 'frps-*.${{ matrix.fmt }}' -o \
-            -name 'luci-app-frpc-*.${{ matrix.fmt }}' -o \
-            -name 'luci-i18n-frpc-zh-cn-*.${{ matrix.fmt }}' \
-          \) -exec cp -v {} out/ \;
-          # apk 文件名不带架构, 补架构后缀避免双架构合并 Release 时同名冲突
-          if [ "${{ matrix.fmt }}" = "apk" ]; then
-            for f in out/frpc-*.apk out/frps-*.apk; do
-              [ -e "$f" ] || continue
-              mv "$f" "${f%.apk}_${{ matrix.arch }}.apk"
-            done
-          fi
+          find sdk/bin/packages -type f -name 'frpc-*.apk' -exec cp -v {} out/ \;
+          # apk 文件名不带架构, 补架构后缀
+          for f in out/frpc-*.apk; do
+            [ -e "$f" ] || continue
+            mv "$f" "${f%.apk}_x86_64.apk"
+          done
           echo "=== out/ ==="
           ls -lh out/
           test -n "$(find out -maxdepth 1 -type f -print -quit)" || { echo "NO ARTIFACTS"; exit 1; }
@@ -104,7 +83,7 @@ jobs:
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
-          name: frpc-${{ matrix.arch }}-${{ matrix.fmt }}
+          name: frpc-x86_64-apk
           path: out/*
           if-no-files-found: error
 
@@ -118,18 +97,15 @@ jobs:
         with:
           path: dist
           merge-multiple: true
-      - name: Show all packages
+      - name: Show packages
         run: ls -lh dist/
       - name: Create Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: frpc-0.72.1-${{ github.run_number }}
-          name: frpc 0.72.1 + LuCI UI (x86_64 + ARM, apk + ipk)
+          tag_name: frpc-${{ github.run_number }}
+          name: frpc (x86_64 apk)
           body: |
-            frpc 插件说明：
-            frpc (0.72.1-r1) 含官方 web dashboard
-            luci-app-frpc (LuCI 配置前台)
-            aarch64_cortex-a53 (ipk = AX3000T/opkg, apk = ARM/apk)
-            x86_64 (apk = 25.12/apk, ipk = x86/opkg)
+            只含 frpc 内核二进制 (x86_64, apk 格式)。
+            UI 包(luci-app-frpc 加强版)由本机 mkpkg 打包签名, 不在此 Release。
           files: dist/*
           fail_on_unmatched_files: true
