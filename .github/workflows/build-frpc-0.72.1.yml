@@ -1,0 +1,116 @@
+name: Build frpc 0.72.1 (x86_64 + ARM, apk + ipk)
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64,             target: x86/64,           sdk: openwrt-sdk-25.12.0-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst,        fmt: apk, use_apk: y }
+          - { arch: x86_64,             target: x86/64,           sdk: openwrt-sdk-25.12.0-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst,        fmt: ipk, use_apk: n }
+          - { arch: aarch64_cortex-a53, target: mediatek/filogic, sdk: openwrt-sdk-25.12.0-mediatek-filogic_gcc-14.3.0_musl.Linux-x86_64.tar.zst, fmt: apk, use_apk: y }
+          - { arch: aarch64_cortex-a53, target: mediatek/filogic, sdk: openwrt-sdk-25.12.0-mediatek-filogic_gcc-14.3.0_musl.Linux-x86_64.tar.zst, fmt: ipk, use_apk: n }
+    steps:
+      - name: System deps
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq zstd build-essential python3 curl wget git ca-certificates
+
+      - name: Download & extract OpenWrt 25.12.0 SDK (${{ matrix.arch }})
+        run: |
+          URL="https://downloads.openwrt.org/releases/25.12.0/targets/${{ matrix.target }}/${{ matrix.sdk }}"
+          echo "SDK URL: $URL"
+          curl -fsSL -o sdk.tar.zst "$URL"
+          tar --zstd -xf sdk.tar.zst
+          mv openwrt-sdk-* sdk
+          echo "SDK dir: $(ls -d sdk)"
+
+      - name: Feeds update & install
+        working-directory: sdk
+        run: |
+          sed -i '/src-git video/s/^/#/' feeds.conf.default
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Override net/frp -> 0.72.1-r1, luci-app-frpc -> master
+        working-directory: sdk
+        run: |
+          set -e
+          # net/frp (0.72.1-r1) from packages master
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/openwrt/packages.git /tmp/ow-pkgs
+          (cd /tmp/ow-pkgs && git sparse-checkout set net/frp)
+          rm -rf feeds/packages/net/frp
+          cp -a /tmp/ow-pkgs/net/frp feeds/packages/net/frp
+          ./scripts/feeds install -f -p packages frpc
+          # luci-app-frpc (latest LuCI UI) from luci master
+          git clone --depth 1 --filter=blob:none --sparse https://github.com/openwrt/luci.git /tmp/ow-luci
+          (cd /tmp/ow-luci && git sparse-checkout set applications/luci-app-frpc)
+          rm -rf feeds/luci/applications/luci-app-frpc
+          cp -a /tmp/ow-luci/applications/luci-app-frpc feeds/luci/applications/luci-app-frpc
+          ./scripts/feeds install -f -p luci luci-app-frpc
+          echo "=== frp version ==="
+          grep -E 'PKG_VERSION|PKG_RELEASE' feeds/packages/net/frp/Makefile | head -4
+
+      - name: Configure (${{ matrix.fmt }})
+        working-directory: sdk
+        run: |
+          set -e
+          sed -i -E "s/^CONFIG_USE_APK=y$/CONFIG_USE_APK=${{ matrix.use_apk }}/" .config
+          echo 'CONFIG_PACKAGE_frpc=y' >> .config
+          echo 'CONFIG_PACKAGE_luci-app-frpc=y' >> .config
+          yes '' | make oldconfig > /tmp/oldconfig.log 2>&1 || true
+          echo "=== key config ==="
+          grep -E '^CONFIG_USE_APK|^CONFIG_PACKAGE_frpc=|^CONFIG_PACKAGE_luci-app-frpc=' .config
+
+      - name: Compile frpc + luci-app-frpc
+        working-directory: sdk
+        run: |
+          set -o pipefail
+          make -j$(nproc) package/frp/compile package/luci-app-frpc/compile 2>&1 | tee /tmp/build.log | tail -60
+
+      - name: Collect artifacts
+        run: |
+          set -e
+          mkdir -p out
+          find sdk/bin/packages -type f \( -name '*.${{ matrix.fmt }}' \) -exec cp -v {} out/ \;
+          echo "=== out/ ==="
+          ls -lh out/
+          test -n "$(find out -maxdepth 1 -type f -print -quit)" || { echo "NO ARTIFACTS"; exit 1; }
+
+      - name: Upload
+        uses: actions/upload-artifact@v4
+        with:
+          name: frpc-${{ matrix.arch }}-${{ matrix.fmt }}
+          path: out/*
+          if-no-files-found: error
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Show all packages
+        run: ls -lh dist/
+      - name: Create Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: frpc-0.72.1-${{ github.run_number }}
+          name: frpc 0.72.1 + LuCI UI (x86_64 + ARM, apk + ipk)
+          body: |
+            frpc 插件说明：
+            frpc (0.72.1-r1) 含官方 web dashboard
+            luci-app-frpc (LuCI 配置前台)
+            aarch64_cortex-a53 (ipk = AX3000T/opkg, apk = ARM/apk)
+            x86_64 (apk = 25.12/apk, ipk = x86/opkg)
+          files: dist/*
+          fail_on_unmatched_files: true
