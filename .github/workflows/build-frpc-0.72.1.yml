@@ -1,9 +1,10 @@
-name: Build frpc (x86_64 apk only)
+name: Build frpc (x86_64 + ARM apk only)
 
-# 2026-12-28 主人定的规矩：以后只编 APK 的主包(frpc)+UI包，其他(frs/ARM/ipk/luci)一律不编。
-# UI 包(luci-app-frpc=dllkids加强版)不在本流水线编译——它是静态文件，
+# 2026-12-28 主人定的规矩：只编 APK 主包(frpc)+UI包，其他(frs/ipk/luci)一律不编。
+# 2026-12-28 主人补充：AX3000T 后期升级 25.12 系固件后也是 apk，故保留 ARM(aarch64) apk 腿。
+# UI 包(luci-app-frpc=dllkids加强版)不在本流水线编译——它是静态 noarch 文件，
 # 在家里本机用 apk mkpkg 照抄打包 + adbsign 签名（见 ~/ops/frpc-apk自编译与签名-SOP-20261228.md）。
-# 本流水线只负责：frpc 内核二进制，x86_64，apk 格式。
+# 本流水线只负责：frpc 内核二进制，x86_64 + aarch64_cortex-a53，apk 格式。
 
 on:
   workflow_dispatch:
@@ -12,15 +13,21 @@ jobs:
   build:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x86_64,             target: x86/64,           sdk: openwrt-sdk-25.12.0-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst }
+          - { arch: aarch64_cortex-a53, target: mediatek/filogic, sdk: openwrt-sdk-25.12.0-mediatek-filogic_gcc-14.3.0_musl.Linux-x86_64.tar.zst }
     steps:
       - name: System deps
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq zstd build-essential python3 curl wget git ca-certificates
 
-      - name: Download & extract OpenWrt 25.12.0 SDK (x86-64)
+      - name: Download & extract OpenWrt 25.12.0 SDK (${{ matrix.arch }})
         run: |
-          URL="https://downloads.openwrt.org/releases/25.12.0/targets/x86/64/openwrt-sdk-25.12.0-x86-64_gcc-14.3.0_musl.Linux-x86_64.tar.zst"
+          URL="https://downloads.openwrt.org/releases/25.12.0/targets/${{ matrix.target }}/${{ matrix.sdk }}"
           echo "SDK URL: $URL"
           curl -fsSL -o sdk.tar.zst "$URL"
           tar --zstd -xf sdk.tar.zst
@@ -66,7 +73,7 @@ jobs:
           set -o pipefail
           make -j$(nproc) package/frp/compile 2>&1 | tee /tmp/build.log | tail -60
 
-      - name: Collect artifact (frpc apk, x86_64 only)
+      - name: Collect artifact (frpc apk, ${{ matrix.arch }})
         run: |
           set -e
           mkdir -p out
@@ -74,7 +81,7 @@ jobs:
           # apk 文件名不带架构, 补架构后缀
           for f in out/frpc-*.apk; do
             [ -e "$f" ] || continue
-            mv "$f" "${f%.apk}_x86_64.apk"
+            mv "$f" "${f%.apk}_${{ matrix.arch }}.apk"
           done
           echo "=== out/ ==="
           ls -lh out/
@@ -83,7 +90,7 @@ jobs:
       - name: Upload
         uses: actions/upload-artifact@v4
         with:
-          name: frpc-x86_64-apk
+          name: frpc-${{ matrix.arch }}-apk
           path: out/*
           if-no-files-found: error
 
@@ -103,9 +110,9 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: frpc-${{ github.run_number }}
-          name: frpc (x86_64 apk)
+          name: frpc (x86_64 + ARM apk)
           body: |
-            只含 frpc 内核二进制 (x86_64, apk 格式)。
+            只含 frpc 内核二进制, apk 格式: x86_64(114/iStoreOS 25.12) + aarch64_cortex-a53(AX3000T 升级 25.12 后用)。
             UI 包(luci-app-frpc 加强版)由本机 mkpkg 打包签名, 不在此 Release。
           files: dist/*
           fail_on_unmatched_files: true
